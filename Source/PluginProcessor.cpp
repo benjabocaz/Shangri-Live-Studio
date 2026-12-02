@@ -31,7 +31,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
     p.push_back (std::make_unique<juce::AudioParameterBool> ("liveFxOn", "Live Concert FX ON", false));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "liveFxMode", "Concert FX Mode", juce::StringArray {
-            "Vocal Slap", "Arena Throw", "Stadium Slap+Throw"
+            "Vocal Slap", "Arena Throw", "Slap + Throw"
         }, 2));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "liveFxTone", "Concert FX Tone", juce::StringArray {
@@ -55,7 +55,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "monitorType", "PA / Monitor", juce::StringArray { "Altec Main", "NS-10 Nearfield", "JBL PA Wedge" }, 2));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
-        "room", "Live Venue", juce::StringArray { "Venue (Rock Club)", "Concert (Grand Hall)", "Stadium (Open Arena)" }, 0));
+        "room", "Live Venue", juce::StringArray { "Venue (Club)", "Concert Hall", "Stadium" }, 0));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "walls", "Acoustics", juce::StringArray { "Crowd / Damped", "Live / Empty Hall" }, 1));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
@@ -306,7 +306,31 @@ void ShangriLiveStudioProcessor::processLiveFxStage (const juce::AudioBuffer<flo
     const float fxTime = apvts.getRawParameterValue ("liveFxTime")->load();
     const float fxMix  = apvts.getRawParameterValue ("liveFxMix")->load();
 
-    liveConcertFX.processParallel (feedBuffer, outputBuffer, fxOn, fxMode, fxTone, fxTime, fxMix);
+    float extraDelayMs = 0.0f;
+    const int modeIdx  = static_cast<int> (apvts.getRawParameterValue ("mode")->load());
+    const int order    = static_cast<int> (apvts.getRawParameterValue ("chainOrder")->load());
+    const bool roomOn  = apvts.getRawParameterValue ("roomOn")->load() >= 0.5f;
+    const bool phaseOk = apvts.getRawParameterValue ("phaseAlign")->load() >= 0.5f;
+    const bool hqMode  = apvts.getRawParameterValue ("hqMode")->load() >= 0.5f;
+    const int soloIdx  = soloStandIndex.load();
+
+    const bool mainActive = roomOn && (modeIdx == 1)
+                            && (apvts.getRawParameterValue ("mic1Gain")->load() > 0.005f)
+                            && (soloIdx < 0 || soloIdx == 0);
+    if (mainActive && ! phaseOk)
+    {
+        extraDelayMs += AcousticEngine::computeMainDirectDelayMs (
+            static_cast<int> (apvts.getRawParameterValue ("room")->load()),
+            apvts.getRawParameterValue ("mic1X")->load(),
+            apvts.getRawParameterValue ("mic1Y")->load());
+    }
+    if ((order == 2 || order == 3) && hqMode && currentSampleRate > 0.0)
+    {
+        extraDelayMs += (static_cast<float> (consoleChain.getOversampledLatencySamples())
+                         / static_cast<float> (currentSampleRate)) * 1000.0f;
+    }
+
+    liveConcertFX.processParallel (feedBuffer, outputBuffer, fxOn, fxMode, fxTone, fxTime, fxMix, 0.34f, 0.55f, extraDelayMs);
 }
 
 void ShangriLiveStudioProcessor::processChamberStage (const juce::AudioBuffer<float>& feedBuffer,
