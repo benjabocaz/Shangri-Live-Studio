@@ -86,13 +86,16 @@ public:
         }
     }
 
+    // Procesamiento paralelo: lee señal limpia de feedBuffer y suma solo el wet en outputBuffer
     // modeIdx: 0 = Vocal Slap, 1 = Arena Throw, 2 = Stadium Slap+Throw
-    // slapMs: 45..160 ms, fxMix: 0..1, feedback: 0..0.75, duckAmt: 0..1
-    void process (juce::AudioBuffer<float>& buffer, bool enabled,
-                  int modeIdx, int toneIdx, float slapMs, float fxMix,
-                  float feedback = 0.34f, float duckAmt = 0.55f)
+    // slapMs: 45..160 ms, fxMix: 0..1, feedback: 0..0.72, duckAmt: 0..1
+    void processParallel (const juce::AudioBuffer<float>& feedBuffer,
+                          juce::AudioBuffer<float>& outputBuffer,
+                          bool enabled, int modeIdx, int toneIdx,
+                          float slapMs, float fxMix,
+                          float feedback = 0.34f, float duckAmt = 0.55f)
     {
-        if (! enabled || fxMix <= 0.001f || buffer.getNumChannels() < 2)
+        if (! enabled || fxMix <= 0.001f || feedBuffer.getNumChannels() < 2 || outputBuffer.getNumChannels() < 2)
         {
             if (wasEnabled)
             {
@@ -114,7 +117,7 @@ public:
         const float targetSlapL = std::clamp (slapMs * 0.001f * fs, 16.0f, static_cast<float> (bufSize - 64));
         const float targetSlapR = std::clamp ((slapMs + 11.5f) * 0.001f * fs, 16.0f, static_cast<float> (bufSize - 64));
 
-        // Throw delay relacionado musicalmente al slap (x3.2 L, x3.6 R para apertura de estadio)
+        // Throw delay relacionado musicalmente al slap (x3.2 L, x3.65 R para apertura de estadio)
         const float throwMsL = std::clamp (slapMs * 3.2f, 180.0f, 620.0f);
         const float throwMsR = std::clamp (slapMs * 3.65f, 210.0f, 690.0f);
         const float targetThrowL = std::clamp (throwMsL * 0.001f * fs, 32.0f, static_cast<float> (bufSize - 64));
@@ -132,9 +135,11 @@ public:
             smInitialized = true;
         }
 
-        const int numSamples = buffer.getNumSamples();
-        auto* left  = buffer.getWritePointer (0);
-        auto* right = buffer.getWritePointer (1);
+        const int numSamples = std::min (feedBuffer.getNumSamples(), outputBuffer.getNumSamples());
+        const auto* feedL = feedBuffer.getReadPointer (0);
+        const auto* feedR = feedBuffer.getReadPointer (1);
+        auto* outL = outputBuffer.getWritePointer (0);
+        auto* outR = outputBuffer.getWritePointer (1);
         constexpr float twoPi = juce::MathConstants<float>::twoPi;
 
         const float slapWeight  = (modeIdx == 0) ? 1.00f : ((modeIdx == 1) ? 0.0f  : 0.78f);
@@ -152,8 +157,8 @@ public:
             if (lfoPhase >= twoPi) lfoPhase -= twoPi;
             const float mod = AnalogDspFast::fastSin (lfoPhase) * modDepthSamps;
 
-            const float inL = left[i];
-            const float inR = right[i];
+            const float inL = feedL[i];
+            const float inR = feedR[i];
             const float monoIn = 0.5f * (inL + inR);
 
             // Detector de envolvente para Auto-Ducking (limpia la voz y abre los finales de frase)
@@ -184,8 +189,8 @@ public:
             const float fxL = (filtSlapL * slapWeight) + (filtThrowL * throwWeight * duckGain);
             const float fxR = (filtSlapR * slapWeight) + (filtThrowR * throwWeight * duckGain);
 
-            left[i]  = inL + fxL * smMix * 0.65f;
-            right[i] = inR + fxR * smMix * 0.65f;
+            outL[i] += fxL * smMix * 0.65f;
+            outR[i] += fxR * smMix * 0.65f;
         }
     }
 
