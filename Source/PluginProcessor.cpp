@@ -27,7 +27,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
     p.push_back (std::make_unique<juce::AudioParameterBool> ("phaseInvert", "Polarity Invert", false));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("hqMode", "Mixing 4x HQ (OFF = Tracking 0ms)", true));
 
-    // Live Concert FX (Slapback / Throw Delay paralelo independiente del Stage)
+    // Live Concert FX (Slapback / Throw Delay paralelo)
     p.push_back (std::make_unique<juce::AudioParameterBool> ("liveFxOn", "Live Concert FX ON", false));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "liveFxMode", "Concert FX Mode", juce::StringArray {
@@ -57,7 +57,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "room", "Live Venue", juce::StringArray { "Venue (Club)", "Concert Hall", "Stadium" }, 0));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
-        "walls", "Acoustics", juce::StringArray { "Crowd / Damped", "Live / Empty Hall" }, 1));
+        "walls", "Acoustics", juce::StringArray { "Crowd Damped", "Live / Empty" }, 1));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "eqTubeModel", "Console Preamp", juce::StringArray {
             "Neve Class-A", "Pultec 12AX7", "API 2520", "SSL Clean"
@@ -298,7 +298,8 @@ void ShangriLiveStudioProcessor::processConsoleStage (juce::AudioBuffer<float>& 
 }
 
 void ShangriLiveStudioProcessor::processLiveFxStage (const juce::AudioBuffer<float>& feedBuffer,
-                                                     juce::AudioBuffer<float>& outputBuffer)
+                                                     juce::AudioBuffer<float>& outputBuffer,
+                                                     float extraPreDelayMs)
 {
     const bool fxOn    = apvts.getRawParameterValue ("liveFxOn")->load() >= 0.5f;
     const int fxMode   = static_cast<int> (apvts.getRawParameterValue ("liveFxMode")->load());
@@ -306,31 +307,7 @@ void ShangriLiveStudioProcessor::processLiveFxStage (const juce::AudioBuffer<flo
     const float fxTime = apvts.getRawParameterValue ("liveFxTime")->load();
     const float fxMix  = apvts.getRawParameterValue ("liveFxMix")->load();
 
-    float extraDelayMs = 0.0f;
-    const int modeIdx  = static_cast<int> (apvts.getRawParameterValue ("mode")->load());
-    const int order    = static_cast<int> (apvts.getRawParameterValue ("chainOrder")->load());
-    const bool roomOn  = apvts.getRawParameterValue ("roomOn")->load() >= 0.5f;
-    const bool phaseOk = apvts.getRawParameterValue ("phaseAlign")->load() >= 0.5f;
-    const bool hqMode  = apvts.getRawParameterValue ("hqMode")->load() >= 0.5f;
-    const int soloIdx  = soloStandIndex.load();
-
-    const bool mainActive = roomOn && (modeIdx == 1)
-                            && (apvts.getRawParameterValue ("mic1Gain")->load() > 0.005f)
-                            && (soloIdx < 0 || soloIdx == 0);
-    if (mainActive && ! phaseOk)
-    {
-        extraDelayMs += AcousticEngine::computeMainDirectDelayMs (
-            static_cast<int> (apvts.getRawParameterValue ("room")->load()),
-            apvts.getRawParameterValue ("mic1X")->load(),
-            apvts.getRawParameterValue ("mic1Y")->load());
-    }
-    if ((order == 2 || order == 3) && hqMode && currentSampleRate > 0.0)
-    {
-        extraDelayMs += (static_cast<float> (consoleChain.getOversampledLatencySamples())
-                         / static_cast<float> (currentSampleRate)) * 1000.0f;
-    }
-
-    liveConcertFX.processParallel (feedBuffer, outputBuffer, fxOn, fxMode, fxTone, fxTime, fxMix, 0.34f, 0.55f, extraDelayMs);
+    liveConcertFX.processParallel (feedBuffer, outputBuffer, fxOn, fxMode, fxTone, fxTime, fxMix, 0.34f, 0.55f, extraPreDelayMs);
 }
 
 void ShangriLiveStudioProcessor::processChamberStage (const juce::AudioBuffer<float>& feedBuffer,
@@ -399,14 +376,10 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 apvts.getRawParameterValue ("mic1X")->load(),
                 apvts.getRawParameterValue ("mic1Y")->load());
         }
-        if ((order == 2 || order == 3) && hqMode && currentSampleRate > 0.0)
-        {
-            extraPreDelayMs += (static_cast<float> (consoleChain.getOversampledLatencySamples())
-                                / static_cast<float> (currentSampleRate)) * 1000.0f;
-        }
 
         if (order == 0 || order == 1)
         {
+            // EQ-Comp -> Stage / FX  |  Comp-EQ -> Stage / FX
             processConsoleStage (buffer, hasSpeaker, hqMode);
             processSourceVoicingStage (buffer, roomOn);
 
@@ -417,12 +390,15 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             }
 
             processRoomStage (buffer, modeIdx, roomOn);
-            processLiveFxStage (dryTapBuffer, buffer);
+            processLiveFxStage (dryTapBuffer, buffer, extraPreDelayMs);
             processChamberStage (dryTapBuffer, buffer, extraPreDelayMs);
         }
         else if (order == 2 || order == 3)
         {
+            // Stage -> EQ-Comp -> FX  |  Stage -> Comp-EQ -> FX (100% coherente: FX y Chamber reciben señal post-Consola)
             processSourceVoicingStage (buffer, roomOn);
+            processRoomStage (buffer, modeIdx, roomOn);
+            processConsoleStage (buffer, hasSpeaker, hqMode);
 
             if (needParallelTap)
             {
@@ -430,13 +406,12 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 dryTapBuffer.copyFrom (1, 0, buffer, 1, 0, numSamples);
             }
 
-            processRoomStage (buffer, modeIdx, roomOn);
-            processConsoleStage (buffer, hasSpeaker, hqMode);
-            processLiveFxStage (dryTapBuffer, buffer);
-            processChamberStage (dryTapBuffer, buffer, extraPreDelayMs);
+            processLiveFxStage (dryTapBuffer, buffer, 0.0f);
+            processChamberStage (dryTapBuffer, buffer, 0.0f);
         }
         else
         {
+            // Stage / FX -> Comp-EQ
             processSourceVoicingStage (buffer, roomOn);
 
             if (needParallelTap)
@@ -446,7 +421,7 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             }
 
             processRoomStage (buffer, modeIdx, roomOn);
-            processLiveFxStage (dryTapBuffer, buffer);
+            processLiveFxStage (dryTapBuffer, buffer, extraPreDelayMs);
             processChamberStage (dryTapBuffer, buffer, extraPreDelayMs);
             processConsoleStage (buffer, hasSpeaker, hqMode);
         }
@@ -455,6 +430,28 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const float targetOutGain = juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("outputGain")->load());
     smoothedOutGain.setTargetValue (targetOutGain);
     smoothedOutGain.applyGain (buffer, numSamples);
+
+    // Techo de seguridad suave en el Master (100% transparente bajo -1.0 dBFS, ceiling en -0.3 dBFS)
+    constexpr float softThresh  = 0.89125f; // -1.0 dBFS
+    constexpr float softCeiling = 0.96605f; // -0.3 dBFS
+    constexpr float softHead    = softCeiling - softThresh;
+    constexpr float invSoftHead = 1.0f / softHead;
+
+    const int numCh = std::min (2, buffer.getNumChannels());
+    for (int ch = 0; ch < numCh; ++ch)
+    {
+        auto* data = buffer.getWritePointer (ch);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float x = data[i];
+            const float ax = std::abs (x);
+            if (ax > softThresh)
+            {
+                const float shaped = softThresh + softHead * AnalogDspFast::fastTanh ((ax - softThresh) * invSoftHead);
+                data[i] = (x >= 0.0f) ? shaped : -shaped;
+            }
+        }
+    }
 
     const float rms = 0.5f * (buffer.getRMSLevel (0, 0, numSamples)
                             + (buffer.getNumChannels() > 1 ? buffer.getRMSLevel (1, 0, numSamples) : 0.0f));
