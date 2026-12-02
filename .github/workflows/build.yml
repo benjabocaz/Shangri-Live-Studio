@@ -1,1 +1,28 @@
+name: Build Shangri-Live Studio (AU)
 
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+jobs:
+  build-macos-au:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64"
+
+      - name: Build AU Plugin
+        run: cmake --build build --config Release --target ShangriLiveStudio_AU --parallel
+
+      - name: Ad-Hoc Codesign AU
+        run: codesign --force --deep --sign - "build/ShangriLiveStudio_artefacts/Release/AU/Shangri-Live Studio.component"
+
+      - name: Upload AU Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: ShangriLiveStudio-AU
+          path: build/ShangriLiveStudio_artefacts/Release/AU/Shangri-Live Studio.component
