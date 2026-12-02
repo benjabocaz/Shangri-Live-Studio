@@ -87,13 +87,14 @@ public:
     }
 
     // Procesamiento paralelo: lee señal limpia de feedBuffer y suma solo el wet en outputBuffer
-    // modeIdx: 0 = Vocal Slap, 1 = Arena Throw, 2 = Stadium Slap+Throw
+    // modeIdx: 0 = Vocal Slap, 1 = Arena Throw, 2 = Slap + Throw
     // slapMs: 45..160 ms, fxMix: 0..1, feedback: 0..0.72, duckAmt: 0..1
     void processParallel (const juce::AudioBuffer<float>& feedBuffer,
                           juce::AudioBuffer<float>& outputBuffer,
                           bool enabled, int modeIdx, int toneIdx,
                           float slapMs, float fxMix,
-                          float feedback = 0.34f, float duckAmt = 0.55f)
+                          float feedback = 0.34f, float duckAmt = 0.55f,
+                          float extraPreDelayMs = 0.0f)
     {
         if (! enabled || fxMix <= 0.001f || feedBuffer.getNumChannels() < 2 || outputBuffer.getNumChannels() < 2)
         {
@@ -114,12 +115,13 @@ public:
         updateTone (toneIdx);
 
         const float fs = static_cast<float> (sr);
-        const float targetSlapL = std::clamp (slapMs * 0.001f * fs, 16.0f, static_cast<float> (bufSize - 64));
-        const float targetSlapR = std::clamp ((slapMs + 11.5f) * 0.001f * fs, 16.0f, static_cast<float> (bufSize - 64));
+        const float extraMs = std::max (0.0f, extraPreDelayMs);
+        const float targetSlapL = std::clamp ((slapMs + extraMs) * 0.001f * fs, 16.0f, static_cast<float> (bufSize - 64));
+        const float targetSlapR = std::clamp ((slapMs + 11.5f + extraMs) * 0.001f * fs, 16.0f, static_cast<float> (bufSize - 64));
 
-        // Throw delay relacionado musicalmente al slap (x3.2 L, x3.65 R para apertura de estadio)
-        const float throwMsL = std::clamp (slapMs * 3.2f, 180.0f, 620.0f);
-        const float throwMsR = std::clamp (slapMs * 3.65f, 210.0f, 690.0f);
+        // Throw delay relacionado musicalmente al slap en todo el rango (45..160 ms)
+        const float throwMsL = std::clamp (slapMs * 3.2f,  135.0f, 620.0f) + extraMs;
+        const float throwMsR = std::clamp (slapMs * 3.65f, 155.0f, 690.0f) + extraMs;
         const float targetThrowL = std::clamp (throwMsL * 0.001f * fs, 32.0f, static_cast<float> (bufSize - 64));
         const float targetThrowR = std::clamp (throwMsR * 0.001f * fs, 32.0f, static_cast<float> (bufSize - 64));
 
