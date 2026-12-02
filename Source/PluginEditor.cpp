@@ -53,6 +53,28 @@ namespace
 
         img = argb;
     }
+
+    struct VenueGeometry
+    {
+        float yTopRatio  = 0.69f;
+        float yBotRatio  = 0.96f;
+        float backHalfW  = 0.25f;
+        float frontHalfW = 0.41f;
+        float minScale   = 0.68f;
+        float maxScale   = 1.16f;
+    };
+
+    VenueGeometry getVenueGeometry (int roomIdx) noexcept
+    {
+        if (roomIdx == 1) // Concert Hall (frena antes de la baranda inferior)
+            return { 0.70f, 0.92f, 0.23f, 0.40f, 0.64f, 1.14f };
+
+        if (roomIdx == 2) // Stadium (cancha abierta desde valla 60% hasta 96%)
+            return { 0.60f, 0.96f, 0.32f, 0.41f, 0.48f, 1.18f };
+
+        // Venue (Club rock, pista de madera completa)
+        return { 0.69f, 0.96f, 0.25f, 0.41f, 0.68f, 1.16f };
+    }
 }
 
 //==============================================================================
@@ -396,16 +418,12 @@ juce::Point<float> Live4MicStagePad::getStandBasePos (int idx, juce::Rectangle<f
     const float mx = apvts.getRawParameterValue (pfx + "X")->load();
     const float my = apvts.getRawParameterValue (pfx + "Y")->load();
     const int roomIdx = std::clamp (static_cast<int> (apvts.getRawParameterValue ("room")->load()), 0, 2);
+    const auto geom = getVenueGeometry (roomIdx);
 
-    const float yTopRatio = (roomIdx == 2) ? 0.64f : 0.72f;
-    const float yBotPad   = 13.0f;
-    const float backHalfW = (roomIdx == 2) ? 0.20f : 0.28f;
-    const float frontHalfW = 0.43f;
-
-    const float yTop  = area.getY() + area.getHeight() * yTopRatio;
-    const float yBot  = area.getBottom() - yBotPad;
+    const float yTop  = area.getY() + area.getHeight() * geom.yTopRatio;
+    const float yBot  = area.getY() + area.getHeight() * geom.yBotRatio;
     const float sy    = juce::jmap (my, 0.0f, 1.0f, yTop, yBot);
-    const float halfW = juce::jmap (my, 0.0f, 1.0f, area.getWidth() * backHalfW, area.getWidth() * frontHalfW);
+    const float halfW = juce::jmap (my, 0.0f, 1.0f, area.getWidth() * geom.backHalfW, area.getWidth() * geom.frontHalfW);
     const float sx    = area.getCentreX() + mx * halfW;
     return { sx, sy };
 }
@@ -414,14 +432,13 @@ float Live4MicStagePad::getStandScale (int idx) const
 {
     const float my = apvts.getRawParameterValue ("mic" + juce::String (idx + 1) + "Y")->load();
     const int roomIdx = std::clamp (static_cast<int> (apvts.getRawParameterValue ("room")->load()), 0, 2);
-    const float minScale = (roomIdx == 2) ? 0.62f : 0.74f;
-    const float maxScale = 1.18f;
-    return juce::jmap (my, 0.0f, 1.0f, minScale, maxScale);
+    const auto geom = getVenueGeometry (roomIdx);
+    return juce::jmap (my, 0.0f, 1.0f, geom.minScale, geom.maxScale);
 }
 
 float Live4MicStagePad::getStandVisualHeight (int idx, float scale) const
 {
-    static constexpr std::array<float, 4> baseHeights { 120.0f, 142.0f, 150.0f, 150.0f };
+    static constexpr std::array<float, 4> baseHeights { 120.0f, 138.0f, 148.0f, 148.0f };
     const float baseH = baseHeights[static_cast<size_t> (std::clamp (idx, 0, 3))];
     const float padFactor = std::clamp (static_cast<float> (getHeight()) / 360.0f, 0.88f, 1.48f);
     return baseH * scale * padFactor;
@@ -432,9 +449,10 @@ juce::Rectangle<float> Live4MicStagePad::getStandTagRect (int idx, juce::Rectang
     const auto base = getStandBasePos (idx, area);
     const float sc  = getStandScale (idx);
     const float vh  = getStandVisualHeight (idx, sc);
-    const float tagW = (idx == 0) ? 108.0f : 96.0f;
-    const float tagY = std::max (area.getY() + 26.0f, base.y - vh - 14.0f);
-    return { base.x - tagW * 0.5f, tagY, tagW, 15.0f };
+    const float tagW = (idx == 0) ? 130.0f : 108.0f;
+    const float tagX = std::clamp (base.x - tagW * 0.5f, area.getX() + 4.0f, area.getRight() - tagW - 4.0f);
+    const float tagY = std::max (area.getY() + 26.0f, base.y - vh - 12.0f);
+    return { tagX, tagY, tagW, 15.0f };
 }
 
 int Live4MicStagePad::findTargetStand (juce::Point<float> pt, juce::Rectangle<float> area, float& outMinDist, bool preferSelected) const
@@ -555,7 +573,7 @@ void Live4MicStagePad::drawTipsOverlay (juce::Graphics& g, juce::Rectangle<float
     };
 
     static const std::array<juce::String, 7> bodies {
-        "1. Rock Slap: Enable LIVE CONCERT FX (Stadium Slap+Throw, 85-105ms).\n"
+        "1. Rock Slap: Enable LIVE CONCERT FX (Slap + Throw, 85-105ms).\n"
         "2. FOH Depth: 1:STAGE CLOSE + 2:FOH PAIR + DE-MUD ON for clean lyrics.\n"
         "3. Stadium Chorus: Raise 3:SHOTGUN L + 4:SHOTGUN R linked.",
 
@@ -577,7 +595,7 @@ void Live4MicStagePad::drawTipsOverlay (juce::Graphics& g, juce::Rectangle<float
 
         "1. Stereo Rig: Enable CLOSE STEREO + open FOH PAIR WIDE.\n"
         "2. Arena Wall: Add linked SHOTGUN L/R in Concert or Stadium.\n"
-        "3. Lush Tail: Subtle Chamber 8 + Stadium Slap+Throw.",
+        "3. Lush Tail: Subtle Chamber 8 + Slap + Throw.",
 
         "1. Tight Sub: 1:STAGE CLOSE centered + Comp SC FILTER ON.\n"
         "2. Live Weight: Subtle FOH PAIR with EQ HPF at 40-50Hz.\n"
@@ -639,27 +657,32 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     const bool isConcert = (roomIdx == 1);
     const bool isStadium = (roomIdx == 2);
 
-    float floorRatio = 0.68f;
-    if (isStadium)      floorRatio = isCabinetSource ? 0.625f : 0.635f;
-    else if (isConcert) floorRatio = isCabinetSource ? 0.675f : 0.685f;
-    else                floorRatio = isCabinetSource ? 0.695f : 0.705f;
+    // Altura real de la tarima de escenario en cada sala
+    float floorRatio = 0.615f;
+    if (isStadium)      floorRatio = isCabinetSource ? 0.560f : 0.565f;
+    else if (isConcert) floorRatio = isCabinetSource ? 0.635f : 0.640f;
+    else                floorRatio = isCabinetSource ? 0.610f : 0.615f;
 
     const float srcFloorY = area.getY() + area.getHeight() * floorRatio;
-    const float roomScale = isStadium ? 0.66f : (isConcert ? 0.82f : 0.96f);
-
-    g.setColour (juce::Colours::black.withAlpha (0.48f * stageAlpha));
-    g.fillEllipse (srcFloorX - 66.0f * roomScale, srcFloorY - 7.0f, 132.0f * roomScale, 16.0f);
+    const float roomScale = isStadium ? 0.44f : (isConcert ? 0.68f : 0.82f);
 
     const size_t sIdx = static_cast<size_t> (std::clamp (sourceIdx, 0, 6));
     const auto& srcImg = sourceImgs[sIdx];
     if (srcImg.isValid())
     {
-        static constexpr std::array<float, 7> srcHeightRatios { 0.33f, 0.36f, 0.37f, 0.31f, 0.17f, 0.23f, 0.29f };
+        static constexpr std::array<float, 7> srcHeightRatios { 0.33f, 0.36f, 0.37f, 0.31f, 0.19f, 0.24f, 0.30f };
+        // Compensa el margen verde inferior propio de cada imagen fuente de forma proporcional
+        static constexpr std::array<float, 7> srcBottomMargin { 0.04f, 0.05f, 0.05f, 0.05f, 0.14f, 0.20f, 0.06f };
+
         const float drawH  = area.getHeight() * srcHeightRatios[sIdx] * roomScale;
         const float aspect = static_cast<float> (srcImg.getWidth()) / std::max (1.0f, static_cast<float> (srcImg.getHeight()));
         const float drawW  = drawH * aspect;
-        float yNudge = isCabinetSource ? 6.0f : 8.0f;
-        if (sourceIdx == 5) yNudge += drawH * 0.16f;
+        const float yNudge = drawH * srcBottomMargin[sIdx];
+
+        const float shadowW = std::clamp (drawW * 0.85f, 38.0f, 150.0f);
+        const float shadowH = std::clamp (shadowW * 0.13f, 6.0f, 14.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.52f * stageAlpha));
+        g.fillEllipse (srcFloorX - shadowW * 0.5f, srcFloorY - shadowH * 0.45f, shadowW, shadowH);
 
         juce::Rectangle<float> srcDest (srcFloorX - drawW * 0.5f, srcFloorY - drawH + yNudge, drawW, drawH);
         g.setOpacity (stageAlpha);
@@ -668,7 +691,9 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     }
     else if (sourceIdx >= 4)
     {
-        drawAmpFallback (g, srcFloorX, srcFloorY + 12.0f, sourceIdx, roomScale, stageAlpha);
+        g.setColour (juce::Colours::black.withAlpha (0.48f * stageAlpha));
+        g.fillEllipse (srcFloorX - 52.0f * roomScale, srcFloorY - 5.0f, 104.0f * roomScale, 12.0f);
+        drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, sourceIdx, roomScale, stageAlpha);
     }
 
     static const std::array<juce::String, 7> srcLabels {
@@ -732,8 +757,6 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         const auto base   = getStandBasePos (idx, area);
         const float sc    = getStandScale (idx);
         const float vh    = getStandVisualHeight (idx, sc);
-        const float headX = base.x;
-        const float headY = base.y - vh * 0.84f;
 
         const float my    = apvts.getRawParameterValue ("mic" + juce::String (idx + 1) + "Y")->load();
         const float distM = juce::jmap (my, 0.0f, 1.0f, 0.6f, roomD * 0.72f);
@@ -745,7 +768,7 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         const float haloRy = (active ? 8.0f  : 5.8f)  * sc;
 
         g.setColour (juce::Colours::black.withAlpha (0.55f * alpha));
-        g.fillEllipse (base.x - 15.0f * sc, base.y - 4.0f * sc, 30.0f * sc, 9.0f * sc);
+        g.fillEllipse (base.x - 16.0f * sc, base.y - 4.0f * sc, 32.0f * sc, 9.0f * sc);
 
         g.setColour (col.withAlpha ((active ? 0.30f : 0.14f) * alpha));
         g.fillEllipse (base.x - haloRx, base.y - haloRy, haloRx * 2.0f, haloRy * 2.0f);
@@ -755,19 +778,15 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         const auto& mImg = micImgs[static_cast<size_t> (idx)];
         float widthStretch = 1.0f;
         if (idx == 1)
-            widthStretch = juce::jmap (pairW, 0.0f, 1.5f, 0.76f, 1.24f);
-
-        const float ringR = (idx >= 2 ? 15.0f : 16.0f) * sc;
-        g.setColour (col.withAlpha ((active ? 0.26f : 0.14f) * alpha));
-        g.fillEllipse (headX - ringR, headY - ringR, ringR * 2.0f, ringR * 2.0f);
-        g.setColour (col.withAlpha ((active ? 0.92f : 0.65f) * alpha));
-        g.drawEllipse (headX - ringR, headY - ringR, ringR * 2.0f, ringR * 2.0f, active ? 1.7f : 1.1f);
+            widthStretch = juce::jmap (pairW, 0.0f, 1.5f, 0.88f, 1.12f);
 
         if (mImg.isValid())
         {
             const float aspect = static_cast<float> (mImg.getWidth()) / std::max (1.0f, static_cast<float> (mImg.getHeight()));
             const float drawW  = vh * aspect * widthStretch;
-            juce::Rectangle<float> dest (base.x - drawW * 0.5f, base.y - vh + 4.0f * sc, drawW, vh);
+            // Los trípodes (Shotgun L/R) bajan ligeramente para asentar las 3 patas sobre el halo
+            const float baseYOffset = (idx >= 2) ? (9.5f * sc) : (4.0f * sc);
+            juce::Rectangle<float> dest (base.x - drawW * 0.5f, base.y - vh + baseYOffset, drawW, vh);
 
             g.setOpacity (alpha);
             g.drawImage (mImg, dest, juce::RectanglePlacement::stretchToFit);
@@ -918,16 +937,13 @@ void Live4MicStagePad::mouseUp (const juce::MouseEvent& e)
 void Live4MicStagePad::updateStandFromBasePoint (int idx, juce::Point<float> targetBase, juce::Rectangle<float> area)
 {
     const int roomIdx = std::clamp (static_cast<int> (apvts.getRawParameterValue ("room")->load()), 0, 2);
-    const float yTopRatio = (roomIdx == 2) ? 0.64f : 0.72f;
-    const float yBotPad   = 13.0f;
-    const float backHalfW = (roomIdx == 2) ? 0.20f : 0.28f;
-    const float frontHalfW = 0.43f;
+    const auto geom = getVenueGeometry (roomIdx);
 
-    const float yTop = area.getY() + area.getHeight() * yTopRatio;
-    const float yBot = area.getBottom() - yBotPad;
+    const float yTop = area.getY() + area.getHeight() * geom.yTopRatio;
+    const float yBot = area.getY() + area.getHeight() * geom.yBotRatio;
 
     const float normY = juce::jlimit (0.0f, 1.0f, (targetBase.y - yTop) / std::max (1.0f, yBot - yTop));
-    const float halfW = juce::jmap (normY, 0.0f, 1.0f, area.getWidth() * backHalfW, area.getWidth() * frontHalfW);
+    const float halfW = juce::jmap (normY, 0.0f, 1.0f, area.getWidth() * geom.backHalfW, area.getWidth() * geom.frontHalfW);
     float normX = juce::jlimit (0.0f, 1.0f, 0.5f + 0.5f * ((targetBase.x - area.getCentreX()) / std::max (1.0f, halfW)));
 
     if (snapToCenter && std::abs (normX - 0.5f) < 0.032f)
@@ -1069,11 +1085,11 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
 
     setupCombo (modeBox,       { "Reverb", "Live Stage" }, modeLbl, "MODE");
     setupCombo (chainBox,      { "EQ-Comp -> Stage / FX", "Comp-EQ -> Stage / FX", "Stage -> EQ-Comp -> FX", "Stage -> Comp-EQ -> FX", "Stage / FX -> Comp-EQ" }, chainLbl, "ROUTING");
-    setupCombo (liveFxModeBox, { "Vocal Slap", "Arena Throw", "Stadium Slap+Throw" }, liveFxModeLbl, "FX MODE");
+    setupCombo (liveFxModeBox, { "Vocal Slap", "Arena Throw", "Slap + Throw" }, liveFxModeLbl, "FX MODE");
     setupCombo (liveFxToneBox, { "Tape / Warm", "PA Horn", "Bright Air" }, liveFxToneLbl, "FX TONE");
     setupCombo (sourceBox,     { "Vocals", "Drums", "Ensemble", "PA / Monitors", "Guitar Cab (Mono)", "Guitar Cab (Stereo)", "Bass Amp (Low End)" }, sourceLbl, "STAGE SOURCE");
     setupCombo (monitorBox,    { "Altec Main", "NS-10 Nearfield", "JBL PA Wedge" }, monitorLbl, "PA / MONITOR");
-    setupCombo (roomBox,       { "Venue (Rock Club)", "Concert (Grand Hall)", "Stadium (Open Arena)" }, roomLbl, "LIVE VENUE");
+    setupCombo (roomBox,       { "Venue (Club)", "Concert Hall", "Stadium" }, roomLbl, "LIVE VENUE");
     setupCombo (wallsBox,      { "Crowd / Damped", "Live / Empty Hall" }, wallsLbl, "ACOUSTICS");
     setupCombo (eqTubeBox,     { "Neve Class-A", "Pultec 12AX7", "API 2520", "SSL Clean" }, eqTubeLbl, "CONSOLE PREAMP");
     setupCombo (chamberBox,    { "Chamber 1 (Bright)", "Chamber 3 (Classic)", "Chamber 5 (Deep)", "Chamber 8 (Dense)", "Custom WAV IR" }, chamberLbl, "ECHO CHAMBER");
@@ -1089,6 +1105,9 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     addAndMakeVisible (eqHighFreqBox);
 
     setupKnob (liveFxTimeSlider, liveFxTimeLbl, "SLAP (ms)");
+    liveFxTimeSlider.setNumDecimalPlacesToDisplay (0);
+    liveFxTimeSlider.setTextValueSuffix (" ms");
+
     setupKnob (liveFxMixSlider,  liveFxMixLbl,  "FX BLEND");
     setupKnob (driveSlider,      driveLbl,      "CONSOLE DRIVE");
 
@@ -1511,7 +1530,9 @@ void ShangriLiveStudioEditor::loadEmbeddedImages()
                 roomPad.setConcertImage (img);
             else if (resName.containsIgnoreCase ("room_venue"))
                 roomPad.setVenueImage (img);
-            else if (resName.containsIgnoreCase ("chassis"))
+            else if (resName.containsIgnoreCase ("chassis_metal"))
+                chassisImage = img;
+            else if (resName.containsIgnoreCase ("chassis") && ! chassisImage.isValid())
                 chassisImage = img;
             else if (resName.containsIgnoreCase ("src_vocals"))
                 roomPad.setSourceImage (0, img);
@@ -1609,8 +1630,11 @@ void ShangriLiveStudioEditor::paint (juce::Graphics& g)
     if (chassisImage.isValid())
     {
         g.drawImage (chassisImage, bounds.toFloat(), juce::RectanglePlacement::fillDestination);
-        g.setColour (juce::Colour (0xff0c1016).withAlpha (0.26f));
+        g.setColour (juce::Colour (0xff0c1016).withAlpha (0.24f));
         g.fillRect (bounds);
+        // Respeta el margen lateral sin tapar los rieles reales de chassis_metal.jpg
+        bounds.removeFromLeft (18);
+        bounds.removeFromRight (18);
     }
     else
     {
@@ -1618,20 +1642,20 @@ void ShangriLiveStudioEditor::paint (juce::Graphics& g)
                                  juce::Colour (0xff10141a), 0.0f, static_cast<float> (getHeight()), false);
         g.setGradientFill (bg);
         g.fillRect (bounds);
-    }
 
-    auto drawSteelRail = [&] (juce::Rectangle<int> r)
-    {
-        juce::ColourGradient steel (juce::Colour (0xff2b333e), static_cast<float> (r.getX()), 0.0f,
-                                    juce::Colour (0xff11151b), static_cast<float> (r.getRight()), 0.0f, false);
-        g.setGradientFill (steel);
-        g.fillRect (r);
-        g.setColour (juce::Colour (0xff5c6c80).withAlpha (0.35f));
-        g.drawVerticalLine (r.getX() + 1, 0.0f, static_cast<float> (getHeight()));
-        g.drawVerticalLine (r.getRight() - 2, 0.0f, static_cast<float> (getHeight()));
-    };
-    drawSteelRail (bounds.removeFromLeft (18));
-    drawSteelRail (bounds.removeFromRight (18));
+        auto drawSteelRail = [&] (juce::Rectangle<int> r)
+        {
+            juce::ColourGradient steel (juce::Colour (0xff2b333e), static_cast<float> (r.getX()), 0.0f,
+                                        juce::Colour (0xff11151b), static_cast<float> (r.getRight()), 0.0f, false);
+            g.setGradientFill (steel);
+            g.fillRect (r);
+            g.setColour (juce::Colour (0xff5c6c80).withAlpha (0.35f));
+            g.drawVerticalLine (r.getX() + 1, 0.0f, static_cast<float> (getHeight()));
+            g.drawVerticalLine (r.getRight() - 2, 0.0f, static_cast<float> (getHeight()));
+        };
+        drawSteelRail (bounds.removeFromLeft (18));
+        drawSteelRail (bounds.removeFromRight (18));
+    }
 
     auto header = bounds.removeFromTop (68);
     g.setColour (juce::Colour (0xff0d1117).withAlpha (0.90f));
