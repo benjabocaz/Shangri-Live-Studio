@@ -657,21 +657,20 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     const bool isConcert = (roomIdx == 1);
     const bool isStadium = (roomIdx == 2);
 
-    // Altura real de la tarima de escenario en cada sala
-    float floorRatio = 0.615f;
-    if (isStadium)      floorRatio = isCabinetSource ? 0.560f : 0.565f;
-    else if (isConcert) floorRatio = isCabinetSource ? 0.635f : 0.640f;
-    else                floorRatio = isCabinetSource ? 0.610f : 0.615f;
+    // Altura y escala afinadas con las capturas reales de las 3 salas
+    float floorRatio = 0.622f;
+    if (isStadium)      floorRatio = isCabinetSource ? 0.552f : 0.556f;
+    else if (isConcert) floorRatio = isCabinetSource ? 0.642f : 0.648f;
+    else                floorRatio = isCabinetSource ? 0.618f : 0.622f;
 
     const float srcFloorY = area.getY() + area.getHeight() * floorRatio;
-    const float roomScale = isStadium ? 0.44f : (isConcert ? 0.68f : 0.82f);
+    const float roomScale = isStadium ? 0.36f : (isConcert ? 0.62f : 0.68f);
 
     const size_t sIdx = static_cast<size_t> (std::clamp (sourceIdx, 0, 6));
     const auto& srcImg = sourceImgs[sIdx];
     if (srcImg.isValid())
     {
         static constexpr std::array<float, 7> srcHeightRatios { 0.33f, 0.36f, 0.37f, 0.31f, 0.19f, 0.24f, 0.30f };
-        // Compensa el margen verde inferior propio de cada imagen fuente de forma proporcional
         static constexpr std::array<float, 7> srcBottomMargin { 0.04f, 0.05f, 0.05f, 0.05f, 0.14f, 0.20f, 0.06f };
 
         const float drawH  = area.getHeight() * srcHeightRatios[sIdx] * roomScale;
@@ -679,10 +678,10 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         const float drawW  = drawH * aspect;
         const float yNudge = drawH * srcBottomMargin[sIdx];
 
-        const float shadowW = std::clamp (drawW * 0.85f, 38.0f, 150.0f);
-        const float shadowH = std::clamp (shadowW * 0.13f, 6.0f, 14.0f);
-        g.setColour (juce::Colours::black.withAlpha (0.52f * stageAlpha));
-        g.fillEllipse (srcFloorX - shadowW * 0.5f, srcFloorY - shadowH * 0.45f, shadowW, shadowH);
+        const float shadowW = std::clamp (drawW * 0.70f, 30.0f, 126.0f);
+        const float shadowH = std::clamp (shadowW * 0.12f, 5.0f, 11.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.38f * stageAlpha));
+        g.fillEllipse (srcFloorX - shadowW * 0.5f, srcFloorY - shadowH * 0.50f, shadowW, shadowH);
 
         juce::Rectangle<float> srcDest (srcFloorX - drawW * 0.5f, srcFloorY - drawH + yNudge, drawW, drawH);
         g.setOpacity (stageAlpha);
@@ -691,8 +690,8 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     }
     else if (sourceIdx >= 4)
     {
-        g.setColour (juce::Colours::black.withAlpha (0.48f * stageAlpha));
-        g.fillEllipse (srcFloorX - 52.0f * roomScale, srcFloorY - 5.0f, 104.0f * roomScale, 12.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.38f * stageAlpha));
+        g.fillEllipse (srcFloorX - 46.0f * roomScale, srcFloorY - 4.0f, 92.0f * roomScale, 10.0f);
         drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, sourceIdx, roomScale, stageAlpha);
     }
 
@@ -784,7 +783,6 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         {
             const float aspect = static_cast<float> (mImg.getWidth()) / std::max (1.0f, static_cast<float> (mImg.getHeight()));
             const float drawW  = vh * aspect * widthStretch;
-            // Los trípodes (Shotgun L/R) bajan ligeramente para asentar las 3 patas sobre el halo
             const float baseYOffset = (idx >= 2) ? (9.5f * sc) : (4.0f * sc);
             juce::Rectangle<float> dest (base.x - drawW * 0.5f, base.y - vh + baseYOffset, drawW, vh);
 
@@ -1090,7 +1088,7 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     setupCombo (sourceBox,     { "Vocals", "Drums", "Ensemble", "PA / Monitors", "Guitar Cab (Mono)", "Guitar Cab (Stereo)", "Bass Amp (Low End)" }, sourceLbl, "STAGE SOURCE");
     setupCombo (monitorBox,    { "Altec Main", "NS-10 Nearfield", "JBL PA Wedge" }, monitorLbl, "PA / MONITOR");
     setupCombo (roomBox,       { "Venue (Club)", "Concert Hall", "Stadium" }, roomLbl, "LIVE VENUE");
-    setupCombo (wallsBox,      { "Crowd / Damped", "Live / Empty Hall" }, wallsLbl, "ACOUSTICS");
+    setupCombo (wallsBox,      { "Crowd Damped", "Live / Empty" }, wallsLbl, "ACOUSTICS");
     setupCombo (eqTubeBox,     { "Neve Class-A", "Pultec 12AX7", "API 2520", "SSL Clean" }, eqTubeLbl, "CONSOLE PREAMP");
     setupCombo (chamberBox,    { "Chamber 1 (Bright)", "Chamber 3 (Classic)", "Chamber 5 (Deep)", "Chamber 8 (Dense)", "Custom WAV IR" }, chamberLbl, "ECHO CHAMBER");
     setupCombo (eqTypeBox,     { "Neve 1073 (British)", "Pultec EQP-1A (Tube)", "API 550A (Punch)", "SSL 4000E (Clean)" }, eqTypeLbl, "EQ MODEL");
@@ -1105,9 +1103,6 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     addAndMakeVisible (eqHighFreqBox);
 
     setupKnob (liveFxTimeSlider, liveFxTimeLbl, "SLAP (ms)");
-    liveFxTimeSlider.setNumDecimalPlacesToDisplay (0);
-    liveFxTimeSlider.setTextValueSuffix (" ms");
-
     setupKnob (liveFxMixSlider,  liveFxMixLbl,  "FX BLEND");
     setupKnob (driveSlider,      driveLbl,      "CONSOLE DRIVE");
 
@@ -1235,6 +1230,9 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     };
 
     liveFxTimeAtt = std::make_unique<SliderAtt> (v, "liveFxTime", liveFxTimeSlider);
+    liveFxTimeSlider.textFromValueFunction = [] (double val) { return juce::String (static_cast<int> (std::round (val))) + " ms"; };
+    liveFxTimeSlider.updateText();
+
     liveFxMixAtt  = std::make_unique<SliderAtt> (v, "liveFxMix", liveFxMixSlider);
     driveAtt      = std::make_unique<SliderAtt> (v, "consoleDrive", driveSlider);
     mic1GainAtt   = std::make_unique<SliderAtt> (v, "mic1Gain", mic1GainSlider);
@@ -1632,7 +1630,6 @@ void ShangriLiveStudioEditor::paint (juce::Graphics& g)
         g.drawImage (chassisImage, bounds.toFloat(), juce::RectanglePlacement::fillDestination);
         g.setColour (juce::Colour (0xff0c1016).withAlpha (0.24f));
         g.fillRect (bounds);
-        // Respeta el margen lateral sin tapar los rieles reales de chassis_metal.jpg
         bounds.removeFromLeft (18);
         bounds.removeFromRight (18);
     }
