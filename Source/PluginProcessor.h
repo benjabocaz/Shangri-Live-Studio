@@ -51,7 +51,9 @@ private:
     void processSourceVoicingStage (juce::AudioBuffer<float>& buffer, bool roomOn);
     void processRoomStage (juce::AudioBuffer<float>& buffer, int modeIdx, bool roomOn);
     void processConsoleStage (juce::AudioBuffer<float>& buffer, bool speakerBreakup, bool hqMode);
-    void processLiveFxStage (const juce::AudioBuffer<float>& feedBuffer, juce::AudioBuffer<float>& outputBuffer);
+    void processLiveFxStage (const juce::AudioBuffer<float>& feedBuffer,
+                             juce::AudioBuffer<float>& outputBuffer,
+                             float extraPreDelayMs);
     void processChamberStage (const juce::AudioBuffer<float>& feedBuffer,
                               juce::AudioBuffer<float>& outputBuffer,
                               float extraPreDelayMs);
