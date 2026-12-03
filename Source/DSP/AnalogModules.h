@@ -17,7 +17,16 @@ namespace AnalogDspFast
         return xc * (27.0f + x2) / (27.0f + 9.0f * x2);
     }
 
-    // Aproximación parabólica de seno para fase en [0, 2*pi] (error < 0.1%, cero deriva)
+    inline float fastAtan (float x) noexcept
+    {
+        const float ax = std::abs (x);
+        if (ax <= 1.0f)
+            return x / (1.0f + 0.28125f * x * x);
+        constexpr float halfPi = juce::MathConstants<float>::halfPi;
+        const float inv = x / (x * x + 0.28125f);
+        return (x > 0.0f ? halfPi : -halfPi) - inv;
+    }
+
     inline float fastSin (float phaseRad) noexcept
     {
         constexpr float pi    = juce::MathConstants<float>::pi;
@@ -31,7 +40,6 @@ namespace AnalogDspFast
         return P * (y * std::abs (y) - y) + y;
     }
 
-    // Log2 y Exp2 rápidos seguros para Apple Silicon / Clang -O3 (precisión < 0.002 dB)
     inline float fastLog2 (float x) noexcept
     {
         const float xc = std::max (x, 1.0e-12f);
@@ -70,7 +78,7 @@ namespace AnalogDspFast
 }
 
 //==============================================================================
-// Filtro Biquad Estéreo (compatibilidad con AcousticEngine y Processor)
+// Filtro Biquad Estéreo
 //==============================================================================
 class StereoBiquad
 {
@@ -307,7 +315,7 @@ private:
 };
 
 //==============================================================================
-// Etapa de Preamp Analógico + Guardián Anti-Fizz + Paridad 1x/4x (0% = 100% Limpio)
+// Etapa de Preamp Analógico Optimizada (fastTanh / fastAtan en 4x HQ)
 //==============================================================================
 class AnalogPreampStage
 {
@@ -380,7 +388,7 @@ public:
             const float pre = 1.0f + d * 1.38f;
             const float xFed = (x + lows * (0.16f * d) + coreFlux * (0.18f * d) + hystDiff * (0.05f * d)) * pre;
             const float bias = 0.058f * d + 0.032f * d * sagEnv[c];
-            const float shaped = std::tanh (xFed + bias) - std::tanh (bias);
+            const float shaped = AnalogDspFast::fastTanh (xFed + bias) - AnalogDspFast::fastTanh (bias);
             const float ironLoss = shaped - highs * (0.07f * d);
             y = ironLoss / (1.0f + d * 1.36f);
         }
@@ -394,9 +402,9 @@ public:
 
             float shaped = 0.0f;
             if (xIn >= 0.0f)
-                shaped = std::tanh (xIn * 1.08f) / 1.08f;
+                shaped = AnalogDspFast::fastTanh (xIn * 1.08f) * (1.0f / 1.08f);
             else
-                shaped = (2.0f / juce::MathConstants<float>::pi) * std::atan (xIn * 0.92f) * 1.08f;
+                shaped = (2.0f / juce::MathConstants<float>::pi) * AnalogDspFast::fastAtan (xIn * 0.92f) * 1.08f;
 
             y = (shaped + cathodeShift * 0.28f + highs * (0.05f * d)) / (1.0f + d * 1.24f);
         }
@@ -846,7 +854,7 @@ private:
 };
 
 //==============================================================================
-// EQ de Consola Analógica TPT-SVF (Sin piso de saturación oculto en voces)
+// EQ de Consola Analógica TPT-SVF
 //==============================================================================
 class ConsoleEqWithTubeStage
 {
@@ -1034,9 +1042,9 @@ public:
                 const float bias = 0.024f * stageDrive;
                 const float xIn = lowPart * g + bias;
                 const float shaped = (xIn >= 0.0f)
-                    ? (AnalogDspFast::fastTanh (xIn * 1.04f) / 1.04f)
-                    : ((2.0f / juce::MathConstants<float>::pi) * std::atan (xIn * 0.96f) * 1.04f);
-                warmLow = (shaped - AnalogDspFast::fastTanh (bias * 1.04f) / 1.04f) / g;
+                    ? (AnalogDspFast::fastTanh (xIn * 1.04f) * (1.0f / 1.04f))
+                    : ((2.0f / juce::MathConstants<float>::pi) * AnalogDspFast::fastAtan (xIn * 0.96f) * 1.04f);
+                warmLow = (shaped - AnalogDspFast::fastTanh (bias * 1.04f) * (1.0f / 1.04f)) / g;
             }
             else if (currentModel == 2)
             {
@@ -1107,7 +1115,6 @@ public:
         gainReductionDb.store (0.0f);
     }
 
-    // compType: 0 = 1176LN, 1 = LA-2A, 2 = Mastering (Tube), 3 = Parallel Crush
     void configure (int compType, float thresholdDb, bool useScFilter, bool linkStereo,
                     bool enableHarmonicGrit = true, bool /*unusedLookahead*/ = false)
     {
@@ -1120,25 +1127,25 @@ public:
         const float depth = std::clamp (-thresholdDb / 40.0f, 0.0f, 1.0f);
         const float extremeTaper = 1.0f - 0.16f * std::max (0.0f, (depth - 0.55f) / 0.45f);
 
-        if (compType == 0) // 1176LN (FET)
+        if (compType == 0)
         {
             ratio = 6.0f; attackMs = 0.35f; relFastMs = 45.0f; relSlowMs = 180.0f;
             kneeDb = 2.5f; isFeedback = true; isOpto = true; isVariMu = false;
             makeupDb = std::clamp ((-thresholdDb - 10.0f) * 0.36f, 0.0f, 11.5f);
         }
-        else if (compType == 1) // LA-2A (Opto)
+        else if (compType == 1)
         {
             ratio = 3.5f; attackMs = 6.2f; relFastMs = 62.0f; relSlowMs = 640.0f;
             kneeDb = 6.5f; isFeedback = true; isOpto = true; isVariMu = false;
             makeupDb = std::clamp ((-thresholdDb - 10.0f) * 0.27f * extremeTaper, 0.0f, 7.6f);
         }
-        else if (compType == 2) // Mastering (Vari-Mu Tube — Feedback auténtico)
+        else if (compType == 2)
         {
             ratio = 2.2f; attackMs = 9.5f; relFastMs = 140.0f; relSlowMs = 400.0f;
             kneeDb = 8.5f; isFeedback = true; isOpto = true; isVariMu = true;
             makeupDb = std::clamp ((-thresholdDb - 10.0f) * 0.32f * extremeTaper, 0.0f, 9.2f);
         }
-        else // 3: Parallel Crush
+        else
         {
             ratio = 14.0f; attackMs = 0.22f; relFastMs = 40.0f; relSlowMs = 120.0f;
             kneeDb = 2.0f; isFeedback = true; isOpto = true; isVariMu = false;
@@ -1199,7 +1206,6 @@ public:
 
         const float avgGr = 0.5f * (grL + grR);
 
-        // Grit muy sutil solo en 4x HQ y solo cuando hay compresión real (> 2 dB)
         if (allowGrit && avgGr > 2.0f)
         {
             const float grit = std::clamp ((avgGr - 2.0f) * 0.012f, 0.0f, 0.16f);
@@ -1317,7 +1323,7 @@ private:
 };
 
 //==============================================================================
-// Cadena Analógica Dual: TRACKING (1x, 0ms) y MIXING (4x Oversampling HQ)
+// Cadena Analógica Dual: TRACKING (1x, 0ms) y MIXING (4x HQ con Bypass Liviano)
 //==============================================================================
 class OversampledConsoleChain
 {
@@ -1331,6 +1337,11 @@ public:
         oversampling.initProcessing (static_cast<size_t> (maxBlockSize));
         const double osRate = baseSampleRate * 4.0;
 
+        bypassLatencySamples = std::max (0, static_cast<int> (oversampling.getLatencyInSamples()));
+        bypassDelayL.assign (static_cast<size_t> (bypassLatencySamples + 1), 0.0f);
+        bypassDelayR.assign (static_cast<size_t> (bypassLatencySamples + 1), 0.0f);
+        bypassWritePos = 0;
+
         preamp4x.prepare (osRate);
         eq4x.prepare (osRate);
         mainComp4x.prepare (osRate);
@@ -1342,12 +1353,16 @@ public:
         parallelComp1x.prepare (baseSampleRate);
 
         hqInitialized = false;
+        wasBypassedHq = false;
         reset();
     }
 
     void reset()
     {
         oversampling.reset();
+        std::fill (bypassDelayL.begin(), bypassDelayL.end(), 0.0f);
+        std::fill (bypassDelayR.begin(), bypassDelayR.end(), 0.0f);
+        bypassWritePos = 0;
         preamp4x.reset(); eq4x.reset(); mainComp4x.reset(); parallelComp4x.reset();
         preamp1x.reset(); eq1x.reset(); mainComp1x.reset(); parallelComp1x.reset();
         activeGrDb.store (0.0f);
@@ -1423,13 +1438,36 @@ public:
         if (! (s.eqOn || s.compOn || parallelActive || preampActive))
         {
             activeGrDb.store (0.0f);
-            if (s.hqOversampling)
+            if (s.hqOversampling && bypassLatencySamples > 0)
             {
-                juce::dsp::AudioBlock<float> block (buffer);
-                oversampling.processSamplesUp (block);
-                oversampling.processSamplesDown (block);
+                if (! wasBypassedHq)
+                {
+                    std::fill (bypassDelayL.begin(), bypassDelayL.end(), 0.0f);
+                    std::fill (bypassDelayR.begin(), bypassDelayR.end(), 0.0f);
+                    bypassWritePos = 0;
+                    wasBypassedHq = true;
+                }
+                auto* L = buffer.getWritePointer (0);
+                auto* R = buffer.getWritePointer (1);
+                const int n = buffer.getNumSamples();
+                const size_t len = bypassDelayL.size();
+                for (int i = 0; i < n; ++i)
+                {
+                    const size_t readPos = (bypassWritePos + len - static_cast<size_t> (bypassLatencySamples)) % len;
+                    bypassDelayL[bypassWritePos] = L[i];
+                    bypassDelayR[bypassWritePos] = R[i];
+                    L[i] = bypassDelayL[readPos];
+                    R[i] = bypassDelayR[readPos];
+                    bypassWritePos = (bypassWritePos + 1) % len;
+                }
             }
             return;
+        }
+
+        if (wasBypassedHq)
+        {
+            oversampling.reset();
+            wasBypassedHq = false;
         }
 
         auto runLoop = [&] (float* ptrL, float* ptrR, size_t numSamples,
@@ -1496,6 +1534,11 @@ public:
 
 private:
     juce::dsp::Oversampling<float> oversampling;
+    std::vector<float> bypassDelayL, bypassDelayR;
+    int bypassLatencySamples = 0;
+    size_t bypassWritePos = 0;
+    bool wasBypassedHq = false;
+
     AnalogPreampStage preamp4x, preamp1x;
     ConsoleEqWithTubeStage eq4x, eq1x;
     VintageCompressor mainComp4x, mainComp1x;
