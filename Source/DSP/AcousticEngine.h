@@ -873,11 +873,7 @@ public:
         auto* right = buffer.getWritePointer (1);
         float dummyGr = 0.0f;
 
-        for (int i = 0; i < numSamples; ++i)
-        {
-            for (size_t s = 0; s < 4; ++s)
-            {
-bool needsSmoothing = (std::abs (targetSumNorm - smSumNorm) > 1e-4f);
+        bool needsSmoothing = (std::abs (targetSumNorm - smSumNorm) > 1e-4f);
         if (! needsSmoothing)
         {
             for (size_t s = 0; s < 4; ++s)
