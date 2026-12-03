@@ -877,24 +877,78 @@ public:
         {
             for (size_t s = 0; s < 4; ++s)
             {
-                smDelay[s]      += smoothCoeff * (targetDelay[s]      - smDelay[s]);
-                smPanL[s]       += smoothCoeff * (targetPanL[s]       - smPanL[s]);
-                smPanR[s]       += smoothCoeff * (targetPanR[s]       - smPanR[s]);
-                smGain[s]       += smoothCoeff * (targetGain[s]       - smGain[s]);
-                smMicY[s]       += smoothCoeff * (targetMicY[s]       - smMicY[s]);
-                smDirWeight[s]  += smoothCoeff * (targetDirWeight[s]  - smDirWeight[s]);
-                smAmbWeight[s]  += smoothCoeff * (targetAmbWeight[s]  - smAmbWeight[s]);
-                smWallDelayL[s] += smoothCoeff * (targetWallDelayL[s] - smWallDelayL[s]);
-                smWallDelayR[s] += smoothCoeff * (targetWallDelayR[s] - smWallDelayR[s]);
-                smWallGainL[s]  += smoothCoeff * (targetWallGainL[s]  - smWallGainL[s]);
-                smWallGainR[s]  += smoothCoeff * (targetWallGainR[s]  - smWallGainR[s]);
+bool needsSmoothing = (std::abs (targetSumNorm - smSumNorm) > 1e-4f);
+        if (! needsSmoothing)
+        {
+            for (size_t s = 0; s < 4; ++s)
+            {
+                if (std::abs (targetDelay[s] - smDelay[s]) > 1e-3f
+                    || std::abs (targetPanL[s] - smPanL[s]) > 1e-4f
+                    || std::abs (targetPanR[s] - smPanR[s]) > 1e-4f
+                    || std::abs (targetGain[s] - smGain[s]) > 1e-4f
+                    || std::abs (targetMicY[s] - smMicY[s]) > 1e-4f
+                    || std::abs (targetWallDelayL[s] - smWallDelayL[s]) > 1e-3f
+                    || std::abs (targetWallDelayR[s] - smWallDelayR[s]) > 1e-3f)
+                {
+                    needsSmoothing = true;
+                    break;
+                }
             }
+        }
+        if (! needsSmoothing)
+        {
             for (size_t e = 0; e < 6; ++e)
-                smErSamples[e] += smoothCoeff * (targetErSamples[e] - smErSamples[e]);
+                if (std::abs (targetErSamples[e] - smErSamples[e]) > 1e-3f) { needsSmoothing = true; break; }
+        }
+        if (! needsSmoothing)
+        {
             for (size_t e2 = 0; e2 < 8; ++e2)
-                smEr2Samples[e2] += smoothCoeff * (targetEr2Samples[e2] - smEr2Samples[e2]);
+                if (std::abs (targetEr2Samples[e2] - smEr2Samples[e2]) > 1e-3f) { needsSmoothing = true; break; }
+        }
 
-            smSumNorm += smoothCoeff * (targetSumNorm - smSumNorm);
+        if (! needsSmoothing)
+        {
+            smDelay      = targetDelay;
+            smPanL       = targetPanL;
+            smPanR       = targetPanR;
+            smGain       = targetGain;
+            smMicY       = targetMicY;
+            smDirWeight  = targetDirWeight;
+            smAmbWeight  = targetAmbWeight;
+            smWallDelayL = targetWallDelayL;
+            smWallDelayR = targetWallDelayR;
+            smWallGainL  = targetWallGainL;
+            smWallGainR  = targetWallGainR;
+            smErSamples  = targetErSamples;
+            smEr2Samples = targetEr2Samples;
+            smSumNorm    = targetSumNorm;
+        }
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            if (needsSmoothing)
+            {
+                for (size_t s = 0; s < 4; ++s)
+                {
+                    smDelay[s]      += smoothCoeff * (targetDelay[s]      - smDelay[s]);
+                    smPanL[s]       += smoothCoeff * (targetPanL[s]       - smPanL[s]);
+                    smPanR[s]       += smoothCoeff * (targetPanR[s]       - smPanR[s]);
+                    smGain[s]       += smoothCoeff * (targetGain[s]       - smGain[s]);
+                    smMicY[s]       += smoothCoeff * (targetMicY[s]       - smMicY[s]);
+                    smDirWeight[s]  += smoothCoeff * (targetDirWeight[s]  - smDirWeight[s]);
+                    smAmbWeight[s]  += smoothCoeff * (targetAmbWeight[s]  - smAmbWeight[s]);
+                    smWallDelayL[s] += smoothCoeff * (targetWallDelayL[s] - smWallDelayL[s]);
+                    smWallDelayR[s] += smoothCoeff * (targetWallDelayR[s] - smWallDelayR[s]);
+                    smWallGainL[s]  += smoothCoeff * (targetWallGainL[s]  - smWallGainL[s]);
+                    smWallGainR[s]  += smoothCoeff * (targetWallGainR[s]  - smWallGainR[s]);
+                }
+                for (size_t e = 0; e < 6; ++e)
+                    smErSamples[e] += smoothCoeff * (targetErSamples[e] - smErSamples[e]);
+                for (size_t e2 = 0; e2 < 8; ++e2)
+                    smEr2Samples[e2] += smoothCoeff * (targetEr2Samples[e2] - smEr2Samples[e2]);
+
+                smSumNorm += smoothCoeff * (targetSumNorm - smSumNorm);
+            }
 
             lfoPhaseL += lfoIncL;
             if (lfoPhaseL >= twoPi) lfoPhaseL -= twoPi;
