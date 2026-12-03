@@ -3,6 +3,7 @@
 #include "DSP/AnalogModules.h"
 #include "DSP/LiveConcertFX.h"
 #include "DSP/AcousticEngine.h"
+#include <array>
 
 class ShangriLiveStudioProcessor : public juce::AudioProcessor
 {
@@ -36,16 +37,21 @@ public:
     void loadCustomIR (const juce::File& file);
     juce::String getLoadedIRName() const { return acousticEngine.getLoadedIRName(); }
 
-    float getOutputVuDb() const { return outputVuDb.load(); }
+    float getOutputVuDb() const { return outputVuDb.load (std::memory_order_relaxed); }
     float getCompGrDb() const { return consoleChain.getMainCompGrDb(); }
 
-    void setSoloStand (int idx) { soloStandIndex.store (idx); }
-    int getSoloStand() const { return soloStandIndex.load(); }
+    void setSoloStand (int idx) { soloStandIndex.store (idx, std::memory_order_relaxed); }
+    int getSoloStand() const { return soloStandIndex.load (std::memory_order_relaxed); }
 
     juce::AudioProcessorValueTreeState apvts;
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+
+    inline float loadParam (const std::atomic<float>* ptr) const noexcept
+    {
+        return ptr != nullptr ? ptr->load (std::memory_order_relaxed) : 0.0f;
+    }
 
     void updateFiltersAndChain (bool force = false);
     void processSourceVoicingStage (juce::AudioBuffer<float>& buffer, bool roomOn);
@@ -69,11 +75,74 @@ private:
 
     juce::AudioBuffer<float> chamberScratch;
     juce::AudioBuffer<float> dryTapBuffer;
+    juce::SmoothedValue<float> smoothedInGain  { 1.0f };
     juce::SmoothedValue<float> smoothedOutGain { 1.0f };
 
     std::atomic<float> outputVuDb { -60.0f };
     std::atomic<int> soloStandIndex { -1 };
 
+    // Punteros cacheados de APVTS (cero búsquedas de strings en el hilo de audio)
+    std::atomic<float>* pMode = nullptr;
+    std::atomic<float>* pChainOrder = nullptr;
+    std::atomic<float>* pPhaseAlign = nullptr;
+    std::atomic<float>* pPhaseInvert = nullptr;
+    std::atomic<float>* pHqMode = nullptr;
+
+    std::atomic<float>* pLiveFxOn = nullptr;
+    std::atomic<float>* pLiveFxMode = nullptr;
+    std::atomic<float>* pLiveFxTone = nullptr;
+    std::atomic<float>* pLiveFxTime = nullptr;
+    std::atomic<float>* pLiveFxMix = nullptr;
+
+    std::atomic<float>* pRoomOn = nullptr;
+    std::atomic<float>* pRoomDeMud = nullptr;
+    std::atomic<float>* pMainStereo = nullptr;
+    std::atomic<float>* pPairSpread = nullptr;
+    std::atomic<float>* pRoomAirTail = nullptr;
+
+    std::atomic<float>* pSource = nullptr;
+    std::atomic<float>* pMonitorType = nullptr;
+    std::atomic<float>* pRoom = nullptr;
+    std::atomic<float>* pWalls = nullptr;
+    std::atomic<float>* pEqTubeModel = nullptr;
+    std::atomic<float>* pConsoleDrive = nullptr;
+
+    std::array<std::atomic<float>*, 4> pMicX {};
+    std::array<std::atomic<float>*, 4> pMicY {};
+    std::array<std::atomic<float>*, 4> pMicGain {};
+
+    std::atomic<float>* pChamberOn = nullptr;
+    std::atomic<float>* pChamberType = nullptr;
+    std::atomic<float>* pChamberMix = nullptr;
+    std::atomic<float>* pChamberDecay = nullptr;
+    std::atomic<float>* pChamberPreDelay = nullptr;
+    std::atomic<float>* pChamberWidth = nullptr;
+
+    std::atomic<float>* pEqOn = nullptr;
+    std::atomic<float>* pEqType = nullptr;
+    std::atomic<float>* pEqHpf = nullptr;
+    std::atomic<float>* pEqLowFreq = nullptr;
+    std::atomic<float>* pEqLow = nullptr;
+    std::atomic<float>* pEqMidFreq = nullptr;
+    std::atomic<float>* pEqMid = nullptr;
+    std::atomic<float>* pEqHighFreq = nullptr;
+    std::atomic<float>* pEqHigh = nullptr;
+
+    std::atomic<float>* pCompOn = nullptr;
+    std::atomic<float>* pCompType = nullptr;
+    std::atomic<float>* pCompThresh = nullptr;
+    std::atomic<float>* pCompMix = nullptr;
+    std::atomic<float>* pCompScLink = nullptr;
+    std::atomic<float>* pCompScFilter = nullptr;
+
+    std::atomic<float>* pParCompOn = nullptr;
+    std::atomic<float>* pParCompAmt = nullptr;
+    std::atomic<float>* pParCompRoute = nullptr;
+
+    std::atomic<float>* pInputGain = nullptr;
+    std::atomic<float>* pOutputGain = nullptr;
+
+    // Caché para evitar recalcular coeficientes cuando no se mueven perillas
     int lastSrcIdx = -1, lastMonIdx = -1;
     float lastDrvAmt = -1.0f;
     float lastOffAxis = -1.0f;
