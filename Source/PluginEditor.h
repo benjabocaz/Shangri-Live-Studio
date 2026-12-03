@@ -4,6 +4,19 @@
 #include "PluginProcessor.h"
 #include <array>
 
+//==============================================================================
+// Caché compartido de imágenes en RAM (1 sola copia para todas las instancias)
+//==============================================================================
+struct SharedLiveAssets
+{
+    SharedLiveAssets();
+
+    juce::Image chassisImage;
+    juce::Image venueImg, concertImg, stadiumImg;
+    std::array<juce::Image, 7> sourceImgs;
+    std::array<juce::Image, 4> micImgs; // 0: Stage Close, 1: FOH Pair, 2: Shotgun L, 3: Shotgun R
+};
+
 class TouringMetalLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
@@ -59,12 +72,6 @@ class Live4MicStagePad : public juce::Component, private juce::Timer
 public:
     explicit Live4MicStagePad (ShangriLiveStudioProcessor& proc);
     ~Live4MicStagePad() override;
-
-    void setVenueImage   (const juce::Image& img) { venueImg   = img; repaint(); }
-    void setConcertImage (const juce::Image& img) { concertImg = img; repaint(); }
-    void setStadiumImage (const juce::Image& img) { stadiumImg = img; repaint(); }
-    void setSourceImage  (int idx, const juce::Image& img);
-    void setMicImage     (int idx, const juce::Image& img);
 
     void setSnapToCenter (bool snap) { snapToCenter = snap; }
     void setLinkShotguns (bool link) { linkShotguns = link; repaint(); }
@@ -126,10 +133,13 @@ private:
 
     ShangriLiveStudioProcessor& processor;
     juce::AudioProcessorValueTreeState& apvts;
+    juce::SharedResourcePointer<SharedLiveAssets> assets;
 
-    juce::Image venueImg, concertImg, stadiumImg;
-    std::array<juce::Image, 7> sourceImgs;
-    std::array<juce::Image, 4> micImgs; // 0: Stage Close, 1: FOH Pair, 2: Shotgun L, 3: Shotgun R
+    // Caché del fondo de sala en Retina 2x (ahorro de GPU)
+    juce::Image cachedRoomBg;
+    int cachedRoomIdx = -1;
+    int cachedBgW = 0;
+    int cachedBgH = 0;
 
     VisualSnapshot lastSnapshot;
     bool snapshotInitialized = false;
@@ -157,7 +167,7 @@ public:
 
 private:
     void timerCallback() override;
-    void loadEmbeddedImages();
+    void rebuildBackgroundCache();
     void openIRFileChooser();
     void applyFactoryPreset (int idx);
     void updateSoloButtonsUI();
@@ -170,11 +180,17 @@ private:
     void setupCombo (juce::ComboBox& box, const juce::StringArray& items, juce::Label& label, const juce::String& text);
 
     ShangriLiveStudioProcessor& audioProcessor;
+    juce::SharedResourcePointer<SharedLiveAssets> assets;
     TouringMetalLookAndFeel metalLAF;
     AnalogVuMeter vuMeter;
     Live4MicStagePad roomPad;
 
-    juce::Image chassisImage;
+    // Caché pre-renderizado del fondo estático completo en Retina 2x (ahorro de GPU)
+    juce::Image cachedBgImage;
+    bool cachedBgExpanded = false;
+    int cachedBgW = 0;
+    int cachedBgH = 0;
+
     std::unique_ptr<juce::FileChooser> fileChooser;
     bool stageExpanded = false;
     bool syncingShotgunGains = false;
@@ -220,14 +236,14 @@ private:
     juce::Label modeLbl, chainLbl, liveFxModeLbl, liveFxToneLbl, sourceLbl, monitorLbl, roomLbl, wallsLbl, eqTubeLbl, chamberLbl;
     juce::Label eqTypeLbl, compLbl, parRouteLbl;
 
-    juce::Slider liveFxTimeSlider, liveFxMixSlider, driveSlider;
+    juce::Slider liveFxTimeSlider, liveFxMixSlider, inGainSlider, driveSlider;
     juce::Slider mic1GainSlider, mic2GainSlider, mic3GainSlider, mic4GainSlider;
     juce::Slider pairWidthSlider, airTailSlider;
     juce::Slider chMixSlider, chDecaySlider, chPreSlider, chWidthSlider;
     juce::Slider eqHpfSlider, eqLowSlider, eqMidSlider, eqHighSlider;
     juce::Slider compThreshSlider, compMixSlider, parAmtSlider, outGainSlider;
 
-    juce::Label liveFxTimeLbl, liveFxMixLbl, driveLbl;
+    juce::Label liveFxTimeLbl, liveFxMixLbl, inGainLbl, driveLbl;
     juce::Label pairWidthLbl, airTailLbl;
     juce::Label chMixLbl, chDecayLbl, chPreLbl, chWidthLbl;
     juce::Label eqHpfLbl, eqLowLbl, eqMidLbl, eqHighLbl;
@@ -241,7 +257,7 @@ private:
     std::unique_ptr<ButtonAtt> eqOnAtt, compOnAtt, compScLinkAtt, compScFiltAtt, parCompOnAtt;
     std::unique_ptr<ComboAtt>  modeAtt, chainAtt, liveFxModeAtt, liveFxToneAtt, sourceAtt, monitorAtt, roomAtt, wallsAtt, eqTubeAtt, chamberAtt;
     std::unique_ptr<ComboAtt>  eqTypeAtt, eqLowFreqAtt, eqMidFreqAtt, eqHighFreqAtt, compAtt, parRouteAtt;
-    std::unique_ptr<SliderAtt> liveFxTimeAtt, liveFxMixAtt, driveAtt;
+    std::unique_ptr<SliderAtt> liveFxTimeAtt, liveFxMixAtt, inGainAtt, driveAtt;
     std::unique_ptr<SliderAtt> mic1GainAtt, mic2GainAtt, mic3GainAtt, mic4GainAtt;
     std::unique_ptr<SliderAtt> pairWidthAtt, airTailAtt;
     std::unique_ptr<SliderAtt> chMixAtt, chDecayAtt, chPreAtt, chWidthAtt;
