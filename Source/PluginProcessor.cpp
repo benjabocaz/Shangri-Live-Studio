@@ -7,6 +7,69 @@ ShangriLiveStudioProcessor::ShangriLiveStudioProcessor()
         .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "Parameters", createParameterLayout())
 {
+    pMode            = apvts.getRawParameterValue ("mode");
+    pChainOrder      = apvts.getRawParameterValue ("chainOrder");
+    pPhaseAlign      = apvts.getRawParameterValue ("phaseAlign");
+    pPhaseInvert     = apvts.getRawParameterValue ("phaseInvert");
+    pHqMode          = apvts.getRawParameterValue ("hqMode");
+
+    pLiveFxOn        = apvts.getRawParameterValue ("liveFxOn");
+    pLiveFxMode      = apvts.getRawParameterValue ("liveFxMode");
+    pLiveFxTone      = apvts.getRawParameterValue ("liveFxTone");
+    pLiveFxTime      = apvts.getRawParameterValue ("liveFxTime");
+    pLiveFxMix       = apvts.getRawParameterValue ("liveFxMix");
+
+    pRoomOn          = apvts.getRawParameterValue ("roomOn");
+    pRoomDeMud       = apvts.getRawParameterValue ("roomDeMud");
+    pMainStereo      = apvts.getRawParameterValue ("mainStereo");
+    pPairSpread      = apvts.getRawParameterValue ("pairSpread");
+    pRoomAirTail     = apvts.getRawParameterValue ("roomAirTail");
+
+    pSource          = apvts.getRawParameterValue ("source");
+    pMonitorType     = apvts.getRawParameterValue ("monitorType");
+    pRoom            = apvts.getRawParameterValue ("room");
+    pWalls           = apvts.getRawParameterValue ("walls");
+    pEqTubeModel     = apvts.getRawParameterValue ("eqTubeModel");
+    pConsoleDrive    = apvts.getRawParameterValue ("consoleDrive");
+
+    for (size_t i = 0; i < 4; ++i)
+    {
+        const juce::String pfx = "mic" + juce::String (static_cast<int> (i) + 1);
+        pMicX[i]    = apvts.getRawParameterValue (pfx + "X");
+        pMicY[i]    = apvts.getRawParameterValue (pfx + "Y");
+        pMicGain[i] = apvts.getRawParameterValue (pfx + "Gain");
+    }
+
+    pChamberOn       = apvts.getRawParameterValue ("chamberOn");
+    pChamberType     = apvts.getRawParameterValue ("chamberType");
+    pChamberMix      = apvts.getRawParameterValue ("chamberMix");
+    pChamberDecay    = apvts.getRawParameterValue ("chamberDecay");
+    pChamberPreDelay = apvts.getRawParameterValue ("chamberPreDelay");
+    pChamberWidth    = apvts.getRawParameterValue ("chamberWidth");
+
+    pEqOn            = apvts.getRawParameterValue ("eqOn");
+    pEqType          = apvts.getRawParameterValue ("eqType");
+    pEqHpf           = apvts.getRawParameterValue ("eqHpf");
+    pEqLowFreq       = apvts.getRawParameterValue ("eqLowFreq");
+    pEqLow           = apvts.getRawParameterValue ("eqLow");
+    pEqMidFreq       = apvts.getRawParameterValue ("eqMidFreq");
+    pEqMid           = apvts.getRawParameterValue ("eqMid");
+    pEqHighFreq      = apvts.getRawParameterValue ("eqHighFreq");
+    pEqHigh          = apvts.getRawParameterValue ("eqHigh");
+
+    pCompOn          = apvts.getRawParameterValue ("compOn");
+    pCompType        = apvts.getRawParameterValue ("compType");
+    pCompThresh      = apvts.getRawParameterValue ("compThresh");
+    pCompMix         = apvts.getRawParameterValue ("compMix");
+    pCompScLink      = apvts.getRawParameterValue ("compScLink");
+    pCompScFilter    = apvts.getRawParameterValue ("compScFilter");
+
+    pParCompOn       = apvts.getRawParameterValue ("parCompOn");
+    pParCompAmt      = apvts.getRawParameterValue ("parCompAmt");
+    pParCompRoute    = apvts.getRawParameterValue ("parCompRoute");
+
+    pInputGain       = apvts.getRawParameterValue ("inputGain");
+    pOutputGain      = apvts.getRawParameterValue ("outputGain");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::createParameterLayout()
@@ -125,7 +188,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "parCompRoute", "Parallel Target", juce::StringArray { "All Bus", "Stage Mics", "Chamber" }, 1));
 
-    // Master Output
+    // Master Input & Output
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("inputGain",  "Input (dB)",  -18.0f, 18.0f, 0.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("outputGain", "Output (dB)", -18.0f, 12.0f, 0.0f));
 
     return { p.begin(), p.end() };
@@ -151,10 +215,12 @@ void ShangriLiveStudioProcessor::prepareToPlay (double sampleRate, int samplesPe
     chamberScratch.setSize (2, std::max (1, samplesPerBlock));
     dryTapBuffer.setSize   (2, std::max (1, samplesPerBlock));
 
+    smoothedInGain.reset (sampleRate, 0.020);
+    smoothedInGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (loadParam (pInputGain)));
     smoothedOutGain.reset (sampleRate, 0.020);
-    smoothedOutGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("outputGain")->load()));
+    smoothedOutGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (loadParam (pOutputGain)));
 
-    const bool hqMode = apvts.getRawParameterValue ("hqMode")->load() >= 0.5f;
+    const bool hqMode = loadParam (pHqMode) >= 0.5f;
     lastHqMode = hqMode;
     setLatencySamples (hqMode ? consoleChain.getOversampledLatencySamples() : 0);
 
@@ -174,12 +240,12 @@ bool ShangriLiveStudioProcessor::isBusesLayoutSupported (const BusesLayout& layo
 
 void ShangriLiveStudioProcessor::updateFiltersAndChain (bool force)
 {
-    const int srcIdx   = static_cast<int> (apvts.getRawParameterValue ("source")->load());
-    const int monIdx   = static_cast<int> (apvts.getRawParameterValue ("monitorType")->load());
-    const float drvAmt = apvts.getRawParameterValue ("consoleDrive")->load();
+    const int srcIdx   = static_cast<int> (loadParam (pSource));
+    const int monIdx   = static_cast<int> (loadParam (pMonitorType));
+    const float drvAmt = loadParam (pConsoleDrive);
 
-    const float mic1X = apvts.getRawParameterValue ("mic1X")->load();
-    const float mic1Y = apvts.getRawParameterValue ("mic1Y")->load();
+    const float mic1X = loadParam (pMicX[0]);
+    const float mic1Y = loadParam (pMicY[0]);
     const float offAxisAngle = std::atan2 (std::abs (mic1X), 0.25f + mic1Y);
     const float offAxisNorm  = std::clamp (offAxisAngle / (juce::MathConstants<float>::pi * 0.42f), 0.0f, 1.0f);
 
@@ -194,15 +260,15 @@ void ShangriLiveStudioProcessor::updateFiltersAndChain (bool force)
         lastOffAxis = offAxisNorm;
     }
 
-    const int eqType      = static_cast<int> (apvts.getRawParameterValue ("eqType")->load());
-    const int tubeModel   = static_cast<int> (apvts.getRawParameterValue ("eqTubeModel")->load());
-    const float hpf       = apvts.getRawParameterValue ("eqHpf")->load();
-    const int lowFreqIdx  = static_cast<int> (apvts.getRawParameterValue ("eqLowFreq")->load());
-    const float low       = apvts.getRawParameterValue ("eqLow")->load();
-    const int midFreqIdx  = static_cast<int> (apvts.getRawParameterValue ("eqMidFreq")->load());
-    const float mid       = apvts.getRawParameterValue ("eqMid")->load();
-    const int highFreqIdx = static_cast<int> (apvts.getRawParameterValue ("eqHighFreq")->load());
-    const float high      = apvts.getRawParameterValue ("eqHigh")->load();
+    const int eqType      = static_cast<int> (loadParam (pEqType));
+    const int tubeModel   = static_cast<int> (loadParam (pEqTubeModel));
+    const float hpf       = loadParam (pEqHpf);
+    const int lowFreqIdx  = static_cast<int> (loadParam (pEqLowFreq));
+    const float low       = loadParam (pEqLow);
+    const int midFreqIdx  = static_cast<int> (loadParam (pEqMidFreq));
+    const float mid       = loadParam (pEqMid);
+    const int highFreqIdx = static_cast<int> (loadParam (pEqHighFreq));
+    const float high      = loadParam (pEqHigh);
 
     if (force || eqType != lastEqType || tubeModel != lastTubeModel
         || lowFreqIdx != lastLowF || midFreqIdx != lastMidF || highFreqIdx != lastHighF
@@ -215,10 +281,10 @@ void ShangriLiveStudioProcessor::updateFiltersAndChain (bool force)
         lastHpf = hpf; lastLow = low; lastMid = mid; lastHigh = high;
     }
 
-    const int compType  = static_cast<int> (apvts.getRawParameterValue ("compType")->load());
-    const float thresh  = apvts.getRawParameterValue ("compThresh")->load();
-    const bool scLink   = apvts.getRawParameterValue ("compScLink")->load() >= 0.5f;
-    const bool scFilter = apvts.getRawParameterValue ("compScFilter")->load() >= 0.5f;
+    const int compType  = static_cast<int> (loadParam (pCompType));
+    const float thresh  = loadParam (pCompThresh);
+    const bool scLink   = loadParam (pCompScLink) >= 0.5f;
+    const bool scFilter = loadParam (pCompScFilter) >= 0.5f;
 
     if (force || compType != lastCompType || std::abs (thresh - lastThresh) > 0.02f
         || scLink != lastScLink || scFilter != lastScFilter)
@@ -246,52 +312,47 @@ void ShangriLiveStudioProcessor::processRoomStage (juce::AudioBuffer<float>& buf
         return;
     }
 
-    const int sourceIdx = static_cast<int> (apvts.getRawParameterValue ("source")->load());
-    const bool parOn    = apvts.getRawParameterValue ("parCompOn")->load() >= 0.5f;
-    const int parRoute  = static_cast<int> (apvts.getRawParameterValue ("parCompRoute")->load());
-    const float parAmt  = apvts.getRawParameterValue ("parCompAmt")->load();
+    const bool parOn   = loadParam (pParCompOn) >= 0.5f;
+    const int parRoute = static_cast<int> (loadParam (pParCompRoute));
 
     MultiMicRoomConfig cfg;
     cfg.modeIdx           = modeIdx;
-    cfg.sourceIdx         = sourceIdx;
-    cfg.roomIdx           = static_cast<int> (apvts.getRawParameterValue ("room")->load());
-    cfg.wallsLive         = static_cast<int> (apvts.getRawParameterValue ("walls")->load());
-    cfg.phaseSafe         = apvts.getRawParameterValue ("phaseAlign")->load() >= 0.5f;
-    cfg.phaseInvert       = apvts.getRawParameterValue ("phaseInvert")->load() >= 0.5f;
-    cfg.mainStereo        = apvts.getRawParameterValue ("mainStereo")->load() >= 0.5f;
-    cfg.deMudOn           = apvts.getRawParameterValue ("roomDeMud")->load() >= 0.5f;
-    cfg.soloStandIdx      = soloStandIndex.load();
-    cfg.pairSpread        = apvts.getRawParameterValue ("pairSpread")->load();
-    cfg.roomAirTail       = apvts.getRawParameterValue ("roomAirTail")->load();
+    cfg.sourceIdx         = static_cast<int> (loadParam (pSource));
+    cfg.roomIdx           = static_cast<int> (loadParam (pRoom));
+    cfg.wallsLive         = static_cast<int> (loadParam (pWalls));
+    cfg.phaseSafe         = loadParam (pPhaseAlign) >= 0.5f;
+    cfg.phaseInvert       = loadParam (pPhaseInvert) >= 0.5f;
+    cfg.mainStereo        = loadParam (pMainStereo) >= 0.5f;
+    cfg.deMudOn           = loadParam (pRoomDeMud) >= 0.5f;
+    cfg.soloStandIdx      = soloStandIndex.load (std::memory_order_relaxed);
+    cfg.pairSpread        = loadParam (pPairSpread);
+    cfg.roomAirTail       = loadParam (pRoomAirTail);
     cfg.roomParallelCrush = parOn && (parRoute == 1);
-    cfg.roomParallelAmt   = parAmt;
+    cfg.roomParallelAmt   = loadParam (pParCompAmt);
 
-    cfg.micX    = { apvts.getRawParameterValue ("mic1X")->load(), apvts.getRawParameterValue ("mic2X")->load(),
-                    apvts.getRawParameterValue ("mic3X")->load(), apvts.getRawParameterValue ("mic4X")->load() };
-    cfg.micY    = { apvts.getRawParameterValue ("mic1Y")->load(), apvts.getRawParameterValue ("mic2Y")->load(),
-                    apvts.getRawParameterValue ("mic3Y")->load(), apvts.getRawParameterValue ("mic4Y")->load() };
-    cfg.micGain = { apvts.getRawParameterValue ("mic1Gain")->load(), apvts.getRawParameterValue ("mic2Gain")->load(),
-                    apvts.getRawParameterValue ("mic3Gain")->load(), apvts.getRawParameterValue ("mic4Gain")->load() };
+    cfg.micX    = { loadParam (pMicX[0]), loadParam (pMicX[1]), loadParam (pMicX[2]), loadParam (pMicX[3]) };
+    cfg.micY    = { loadParam (pMicY[0]), loadParam (pMicY[1]), loadParam (pMicY[2]), loadParam (pMicY[3]) };
+    cfg.micGain = { loadParam (pMicGain[0]), loadParam (pMicGain[1]), loadParam (pMicGain[2]), loadParam (pMicGain[3]) };
 
     acousticEngine.processMultiMicRoom (buffer, cfg);
 }
 
 void ShangriLiveStudioProcessor::processConsoleStage (juce::AudioBuffer<float>& buffer, bool speakerBreakup, bool hqMode)
 {
-    const int order     = static_cast<int> (apvts.getRawParameterValue ("chainOrder")->load());
-    const bool parOn    = apvts.getRawParameterValue ("parCompOn")->load() >= 0.5f;
-    const int parRoute  = static_cast<int> (apvts.getRawParameterValue ("parCompRoute")->load());
+    const int order    = static_cast<int> (loadParam (pChainOrder));
+    const bool parOn   = loadParam (pParCompOn) >= 0.5f;
+    const int parRoute = static_cast<int> (loadParam (pParCompRoute));
 
     OversampledConsoleChain::ChainSettings s;
     s.hqOversampling = hqMode;
     s.routingOrder   = (order == 1 || order == 3 || order == 4) ? 1 : 0;
-    s.eqOn           = apvts.getRawParameterValue ("eqOn")->load() >= 0.5f;
-    s.compOn         = apvts.getRawParameterValue ("compOn")->load() >= 0.5f;
-    s.compMix        = apvts.getRawParameterValue ("compMix")->load();
+    s.eqOn           = loadParam (pEqOn) >= 0.5f;
+    s.compOn         = loadParam (pCompOn) >= 0.5f;
+    s.compMix        = loadParam (pCompMix);
     s.parallelOn     = parOn && (parRoute == 0);
-    s.parallelAmount = apvts.getRawParameterValue ("parCompAmt")->load();
-    s.tubeCircuit    = static_cast<int> (apvts.getRawParameterValue ("eqTubeModel")->load());
-    s.tubeDrive      = apvts.getRawParameterValue ("consoleDrive")->load();
+    s.parallelAmount = loadParam (pParCompAmt);
+    s.tubeCircuit    = static_cast<int> (loadParam (pEqTubeModel));
+    s.tubeDrive      = loadParam (pConsoleDrive);
     s.speakerBreakup = speakerBreakup;
 
     consoleChain.processBlock (buffer, s);
@@ -301,11 +362,11 @@ void ShangriLiveStudioProcessor::processLiveFxStage (const juce::AudioBuffer<flo
                                                      juce::AudioBuffer<float>& outputBuffer,
                                                      float extraPreDelayMs)
 {
-    const bool fxOn    = apvts.getRawParameterValue ("liveFxOn")->load() >= 0.5f;
-    const int fxMode   = static_cast<int> (apvts.getRawParameterValue ("liveFxMode")->load());
-    const int fxTone   = static_cast<int> (apvts.getRawParameterValue ("liveFxTone")->load());
-    const float fxTime = apvts.getRawParameterValue ("liveFxTime")->load();
-    const float fxMix  = apvts.getRawParameterValue ("liveFxMix")->load();
+    const bool fxOn    = loadParam (pLiveFxOn) >= 0.5f;
+    const int fxMode   = static_cast<int> (loadParam (pLiveFxMode));
+    const int fxTone   = static_cast<int> (loadParam (pLiveFxTone));
+    const float fxTime = loadParam (pLiveFxTime);
+    const float fxMix  = loadParam (pLiveFxMix);
 
     liveConcertFX.processParallel (feedBuffer, outputBuffer, fxOn, fxMode, fxTone, fxTime, fxMix, 0.34f, 0.55f, extraPreDelayMs);
 }
@@ -314,15 +375,15 @@ void ShangriLiveStudioProcessor::processChamberStage (const juce::AudioBuffer<fl
                                                       juce::AudioBuffer<float>& outputBuffer,
                                                       float extraPreDelayMs)
 {
-    const bool enabled  = apvts.getRawParameterValue ("chamberOn")->load() >= 0.5f;
-    const int chType    = static_cast<int> (apvts.getRawParameterValue ("chamberType")->load());
-    const float chMix   = apvts.getRawParameterValue ("chamberMix")->load();
-    const float chDec   = apvts.getRawParameterValue ("chamberDecay")->load();
-    const float chPre   = apvts.getRawParameterValue ("chamberPreDelay")->load() + extraPreDelayMs;
-    const float chWid   = apvts.getRawParameterValue ("chamberWidth")->load();
-    const bool parOn    = apvts.getRawParameterValue ("parCompOn")->load() >= 0.5f;
-    const int parRoute  = static_cast<int> (apvts.getRawParameterValue ("parCompRoute")->load());
-    const float parAmt  = apvts.getRawParameterValue ("parCompAmt")->load();
+    const bool enabled  = loadParam (pChamberOn) >= 0.5f;
+    const int chType    = static_cast<int> (loadParam (pChamberType));
+    const float chMix   = loadParam (pChamberMix);
+    const float chDec   = loadParam (pChamberDecay);
+    const float chPre   = loadParam (pChamberPreDelay) + extraPreDelayMs;
+    const float chWid   = loadParam (pChamberWidth);
+    const bool parOn    = loadParam (pParCompOn) >= 0.5f;
+    const int parRoute  = static_cast<int> (loadParam (pParCompRoute));
+    const float parAmt  = loadParam (pParCompAmt);
 
     acousticEngine.processChamber (feedBuffer, outputBuffer, chamberScratch, enabled, chType, chMix, chDec, chPre, chWid,
                                    false, parOn && (parRoute == 2), parAmt);
@@ -338,7 +399,11 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     if (getTotalNumInputChannels() == 1 && buffer.getNumChannels() >= 2)
         buffer.copyFrom (1, 0, buffer, 0, 0, numSamples);
 
-    const bool hqMode = apvts.getRawParameterValue ("hqMode")->load() >= 0.5f;
+    const float targetInGain = juce::Decibels::decibelsToGain (loadParam (pInputGain));
+    smoothedInGain.setTargetValue (targetInGain);
+    smoothedInGain.applyGain (buffer, numSamples);
+
+    const bool hqMode = loadParam (pHqMode) >= 0.5f;
     if (hqMode != lastHqMode)
     {
         lastHqMode = hqMode;
@@ -349,16 +414,16 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     if (buffer.getNumChannels() >= 2)
     {
-        const int modeIdx  = static_cast<int> (apvts.getRawParameterValue ("mode")->load());
-        const int order    = static_cast<int> (apvts.getRawParameterValue ("chainOrder")->load());
-        const bool roomOn  = apvts.getRawParameterValue ("roomOn")->load() >= 0.5f;
-        const bool phaseOk = apvts.getRawParameterValue ("phaseAlign")->load() >= 0.5f;
-        const int soloIdx  = soloStandIndex.load();
+        const int modeIdx  = static_cast<int> (loadParam (pMode));
+        const int order    = static_cast<int> (loadParam (pChainOrder));
+        const bool roomOn  = loadParam (pRoomOn) >= 0.5f;
+        const bool phaseOk = loadParam (pPhaseAlign) >= 0.5f;
+        const int soloIdx  = soloStandIndex.load (std::memory_order_relaxed);
 
-        const bool liveFxActive = (apvts.getRawParameterValue ("liveFxOn")->load() >= 0.5f)
-                                  && (apvts.getRawParameterValue ("liveFxMix")->load() > 0.001f);
-        const bool chamberActive = (apvts.getRawParameterValue ("chamberOn")->load() >= 0.5f)
-                                   && (apvts.getRawParameterValue ("chamberMix")->load() > 0.001f);
+        const bool liveFxActive = (loadParam (pLiveFxOn) >= 0.5f)
+                                  && (loadParam (pLiveFxMix) > 0.001f);
+        const bool chamberActive = (loadParam (pChamberOn) >= 0.5f)
+                                   && (loadParam (pChamberMix) > 0.001f);
         const bool needParallelTap = liveFxActive || chamberActive;
         constexpr bool hasSpeaker = false;
 
@@ -367,19 +432,18 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
         float extraPreDelayMs = 0.0f;
         const bool mainActive = roomOn && (modeIdx == 1)
-                                && (apvts.getRawParameterValue ("mic1Gain")->load() > 0.005f)
+                                && (loadParam (pMicGain[0]) > 0.005f)
                                 && (soloIdx < 0 || soloIdx == 0);
         if (mainActive && ! phaseOk)
         {
             extraPreDelayMs += AcousticEngine::computeMainDirectDelayMs (
-                static_cast<int> (apvts.getRawParameterValue ("room")->load()),
-                apvts.getRawParameterValue ("mic1X")->load(),
-                apvts.getRawParameterValue ("mic1Y")->load());
+                static_cast<int> (loadParam (pRoom)),
+                loadParam (pMicX[0]),
+                loadParam (pMicY[0]));
         }
 
         if (order == 0 || order == 1)
         {
-            // EQ-Comp -> Stage / FX  |  Comp-EQ -> Stage / FX
             processConsoleStage (buffer, hasSpeaker, hqMode);
             processSourceVoicingStage (buffer, roomOn);
 
@@ -395,7 +459,6 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         }
         else if (order == 2 || order == 3)
         {
-            // Stage -> EQ-Comp -> FX  |  Stage -> Comp-EQ -> FX (100% coherente: FX y Chamber reciben señal post-Consola)
             processSourceVoicingStage (buffer, roomOn);
             processRoomStage (buffer, modeIdx, roomOn);
             processConsoleStage (buffer, hasSpeaker, hqMode);
@@ -411,7 +474,6 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         }
         else
         {
-            // Stage / FX -> Comp-EQ
             processSourceVoicingStage (buffer, roomOn);
 
             if (needParallelTap)
@@ -427,13 +489,13 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         }
     }
 
-    const float targetOutGain = juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("outputGain")->load());
+    const float targetOutGain = juce::Decibels::decibelsToGain (loadParam (pOutputGain));
     smoothedOutGain.setTargetValue (targetOutGain);
     smoothedOutGain.applyGain (buffer, numSamples);
 
     // Techo de seguridad suave en el Master (100% transparente bajo -1.0 dBFS, ceiling en -0.3 dBFS)
-    constexpr float softThresh  = 0.89125f; // -1.0 dBFS
-    constexpr float softCeiling = 0.96605f; // -0.3 dBFS
+    constexpr float softThresh  = 0.89125f;
+    constexpr float softCeiling = 0.96605f;
     constexpr float softHead    = softCeiling - softThresh;
     constexpr float invSoftHead = 1.0f / softHead;
 
@@ -455,7 +517,7 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     const float rms = 0.5f * (buffer.getRMSLevel (0, 0, numSamples)
                             + (buffer.getNumChannels() > 1 ? buffer.getRMSLevel (1, 0, numSamples) : 0.0f));
-    outputVuDb.store (juce::Decibels::gainToDecibels (rms + 1e-6f));
+    outputVuDb.store (juce::Decibels::gainToDecibels (rms + 1e-6f), std::memory_order_relaxed);
 }
 
 juce::AudioProcessorEditor* ShangriLiveStudioProcessor::createEditor()
