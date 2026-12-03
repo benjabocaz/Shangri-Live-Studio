@@ -6,6 +6,20 @@
 
 namespace
 {
+    juce::Image fitImageToMax (const juce::Image& img, int maxW, int maxH)
+    {
+        if (! img.isValid()) return img;
+        const int w = img.getWidth();
+        const int h = img.getHeight();
+        if (w <= maxW && h <= maxH) return img;
+
+        const float scale = std::min (static_cast<float> (maxW) / static_cast<float> (w),
+                                      static_cast<float> (maxH) / static_cast<float> (h));
+        const int nw = std::max (1, static_cast<int> (std::round (w * scale)));
+        const int nh = std::max (1, static_cast<int> (std::round (h * scale)));
+        return img.rescaled (nw, nh, juce::Graphics::highResamplingQuality);
+    }
+
     void removeGreenScreen (juce::Image& img, bool trimBottomBand = false)
     {
         if (! img.isValid()) return;
@@ -66,8 +80,8 @@ namespace
 
     VenueGeometry getVenueGeometry (int roomIdx) noexcept
     {
-        if (roomIdx == 1) // Concert Hall (frena antes de la baranda inferior)
-            return { 0.70f, 0.92f, 0.23f, 0.40f, 0.64f, 1.14f };
+        if (roomIdx == 1) // Concert Hall (escala reducida para calzar con los balcones)
+            return { 0.71f, 0.92f, 0.23f, 0.40f, 0.52f, 0.92f };
 
         if (roomIdx == 2) // Stadium (cancha abierta desde valla 60% hasta 96%)
             return { 0.60f, 0.96f, 0.32f, 0.41f, 0.48f, 1.18f };
@@ -75,6 +89,80 @@ namespace
         // Venue (Club rock, pista de madera completa)
         return { 0.69f, 0.96f, 0.25f, 0.41f, 0.68f, 1.16f };
     }
+}
+
+//==============================================================================
+// SharedLiveAssets (Decodifica, reescala y limpia Chroma Key UNA sola vez)
+//==============================================================================
+SharedLiveAssets::SharedLiveAssets()
+{
+#if HAS_CUSTOM_ASSETS
+    for (int i = 0; i < BinaryData::namedResourceListSize; ++i)
+    {
+        juce::String resName (BinaryData::namedResourceList[i]);
+        int dataSize = 0;
+        if (const char* data = BinaryData::getNamedResource (BinaryData::namedResourceList[i], dataSize))
+        {
+            auto img = juce::ImageFileFormat::loadFrom (data, static_cast<size_t> (dataSize));
+            if (! img.isValid()) continue;
+
+            if (resName.containsIgnoreCase ("room_stadium"))
+                stadiumImg = fitImageToMax (img, 1400, 700);
+            else if (resName.containsIgnoreCase ("room_concert"))
+                concertImg = fitImageToMax (img, 1400, 700);
+            else if (resName.containsIgnoreCase ("room_venue"))
+                venueImg = fitImageToMax (img, 1400, 700);
+            else if (resName.containsIgnoreCase ("chassis_metal"))
+                chassisImage = fitImageToMax (img, 1600, 1000);
+            else if (resName.containsIgnoreCase ("chassis") && ! chassisImage.isValid())
+                chassisImage = fitImageToMax (img, 1600, 1000);
+            else if (resName.containsIgnoreCase ("src_vocals"))
+            {
+                auto s = fitImageToMax (img, 520, 520); removeGreenScreen (s, false); sourceImgs[0] = s;
+            }
+            else if (resName.containsIgnoreCase ("src_drums"))
+            {
+                auto s = fitImageToMax (img, 520, 520); removeGreenScreen (s, false); sourceImgs[1] = s;
+            }
+            else if (resName.containsIgnoreCase ("src_ensemble"))
+            {
+                auto s = fitImageToMax (img, 520, 520); removeGreenScreen (s, false); sourceImgs[2] = s;
+            }
+            else if (resName.containsIgnoreCase ("src_monitors"))
+            {
+                auto s = fitImageToMax (img, 520, 520); removeGreenScreen (s, false); sourceImgs[3] = s;
+            }
+            else if (resName.containsIgnoreCase ("src_guitar_mono"))
+            {
+                auto s = fitImageToMax (img, 480, 480); removeGreenScreen (s, false); sourceImgs[4] = s;
+            }
+            else if (resName.containsIgnoreCase ("src_guitar_stereo"))
+            {
+                auto s = fitImageToMax (img, 480, 480); removeGreenScreen (s, true); sourceImgs[5] = s;
+            }
+            else if (resName.containsIgnoreCase ("src_bass"))
+            {
+                auto s = fitImageToMax (img, 480, 480); removeGreenScreen (s, false); sourceImgs[6] = s;
+            }
+            else if (resName.containsIgnoreCase ("mic_stage_close"))
+            {
+                auto m = fitImageToMax (img, 460, 460); removeGreenScreen (m, false); micImgs[0] = m;
+            }
+            else if (resName.containsIgnoreCase ("mic_foh_pair"))
+            {
+                auto m = fitImageToMax (img, 460, 460); removeGreenScreen (m, false); micImgs[1] = m;
+            }
+            else if (resName.containsIgnoreCase ("mic_shotgun_l"))
+            {
+                auto m = fitImageToMax (img, 460, 460); removeGreenScreen (m, false); micImgs[2] = m;
+            }
+            else if (resName.containsIgnoreCase ("mic_shotgun_r"))
+            {
+                auto m = fitImageToMax (img, 460, 460); removeGreenScreen (m, false); micImgs[3] = m;
+            }
+        }
+    }
+#endif
 }
 
 //==============================================================================
@@ -272,7 +360,7 @@ void AnalogVuMeter::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-// Live4MicStagePad
+// Live4MicStagePad (Repintado inteligente + Fondo de sala Retina 2x cacheado)
 //==============================================================================
 Live4MicStagePad::Live4MicStagePad (ShangriLiveStudioProcessor& proc)
     : processor (proc), apvts (proc.apvts)
@@ -360,28 +448,6 @@ void Live4MicStagePad::timerCallback()
     {
         lastSnapshot = cur;
         snapshotInitialized = true;
-        repaint();
-    }
-}
-
-void Live4MicStagePad::setSourceImage (int idx, const juce::Image& img)
-{
-    if (idx >= 0 && idx < 7)
-    {
-        juce::Image copy = img;
-        removeGreenScreen (copy, idx == 5);
-        sourceImgs[static_cast<size_t> (idx)] = copy;
-        repaint();
-    }
-}
-
-void Live4MicStagePad::setMicImage (int idx, const juce::Image& img)
-{
-    if (idx >= 0 && idx < 4)
-    {
-        juce::Image copy = img;
-        removeGreenScreen (copy, false);
-        micImgs[static_cast<size_t> (idx)] = copy;
         repaint();
     }
 }
@@ -632,14 +698,39 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     g.saveState();
     g.reduceClipRegion (clip);
 
-    juce::Image activeRoom;
-    if (roomIdx == 2)      activeRoom = stadiumImg.isValid() ? stadiumImg : venueImg;
-    else if (roomIdx == 1) activeRoom = concertImg.isValid() ? concertImg : venueImg;
-    else                   activeRoom = venueImg.isValid()   ? venueImg   : concertImg;
+    const int targetW = std::max (1, static_cast<int> (std::round (area.getWidth())));
+    const int targetH = std::max (1, static_cast<int> (std::round (area.getHeight())));
 
-    if (activeRoom.isValid())
+    if (! cachedRoomBg.isValid() || cachedRoomIdx != roomIdx || cachedBgW != targetW || cachedBgH != targetH)
     {
-        g.drawImage (activeRoom, area, juce::RectanglePlacement::fillDestination);
+        juce::Image activeRoom;
+        if (roomIdx == 2)      activeRoom = assets->stadiumImg.isValid() ? assets->stadiumImg : assets->venueImg;
+        else if (roomIdx == 1) activeRoom = assets->concertImg.isValid() ? assets->concertImg : assets->venueImg;
+        else                   activeRoom = assets->venueImg.isValid()   ? assets->venueImg   : assets->concertImg;
+
+        if (activeRoom.isValid())
+        {
+            constexpr int retinaScale = 2;
+            cachedRoomBg = juce::Image (juce::Image::RGB, targetW * retinaScale, targetH * retinaScale, false);
+            juce::Graphics bgG (cachedRoomBg);
+            bgG.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+            bgG.drawImage (activeRoom,
+                           juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (targetW * retinaScale), static_cast<float> (targetH * retinaScale)),
+                           juce::RectanglePlacement::fillDestination);
+        }
+        else
+        {
+            cachedRoomBg = {};
+        }
+
+        cachedRoomIdx = roomIdx;
+        cachedBgW     = targetW;
+        cachedBgH     = targetH;
+    }
+
+    if (cachedRoomBg.isValid())
+    {
+        g.drawImage (cachedRoomBg, area, juce::RectanglePlacement::stretchToFit);
         const float dimAlpha = ! roomIsOn ? 0.72f : (wallsLive ? 0.10f : 0.30f);
         g.setColour (juce::Colour (0xff0b0e14).withAlpha (dimAlpha));
         g.fillRect (area);
@@ -658,30 +749,33 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     const bool isStadium = (roomIdx == 2);
 
     // Altura y escala afinadas con las capturas reales de las 3 salas
-    float floorRatio = 0.622f;
-    if (isStadium)      floorRatio = isCabinetSource ? 0.552f : 0.556f;
-    else if (isConcert) floorRatio = isCabinetSource ? 0.642f : 0.648f;
-    else                floorRatio = isCabinetSource ? 0.618f : 0.622f;
+    float floorRatio = 0.625f;
+    if (isStadium)      floorRatio = isCabinetSource ? 0.554f : 0.558f;
+    else if (isConcert) floorRatio = isCabinetSource ? 0.646f : 0.652f;
+    else                floorRatio = isCabinetSource ? 0.622f : 0.626f;
 
     const float srcFloorY = area.getY() + area.getHeight() * floorRatio;
-    const float roomScale = isStadium ? 0.36f : (isConcert ? 0.62f : 0.68f);
+    float roomScale = isStadium ? 0.36f : (isConcert ? 0.60f : 0.68f);
+    if (isConcert && sourceIdx == 1) // Drums ligeramente más proporcionado en Concert Hall
+        roomScale *= 0.88f;
 
     const size_t sIdx = static_cast<size_t> (std::clamp (sourceIdx, 0, 6));
-    const auto& srcImg = sourceImgs[sIdx];
+    const auto& srcImg = assets->sourceImgs[sIdx];
     if (srcImg.isValid())
     {
         static constexpr std::array<float, 7> srcHeightRatios { 0.33f, 0.36f, 0.37f, 0.31f, 0.19f, 0.24f, 0.30f };
-        static constexpr std::array<float, 7> srcBottomMargin { 0.04f, 0.05f, 0.05f, 0.05f, 0.14f, 0.20f, 0.06f };
+        // Ajuste de apoyo inferior: Ensemble (idx 2) y Guitar Cab Stereo (idx 5) pisan firme sin flotar
+        static constexpr std::array<float, 7> srcBottomMargin { 0.04f, 0.05f, 0.10f, 0.05f, 0.15f, 0.27f, 0.06f };
 
         const float drawH  = area.getHeight() * srcHeightRatios[sIdx] * roomScale;
         const float aspect = static_cast<float> (srcImg.getWidth()) / std::max (1.0f, static_cast<float> (srcImg.getHeight()));
         const float drawW  = drawH * aspect;
         const float yNudge = drawH * srcBottomMargin[sIdx];
 
-        const float shadowW = std::clamp (drawW * 0.70f, 30.0f, 126.0f);
-        const float shadowH = std::clamp (shadowW * 0.12f, 5.0f, 11.0f);
-        g.setColour (juce::Colours::black.withAlpha (0.38f * stageAlpha));
-        g.fillEllipse (srcFloorX - shadowW * 0.5f, srcFloorY - shadowH * 0.50f, shadowW, shadowH);
+        const float shadowW = std::clamp (drawW * 0.62f, 26.0f, 108.0f);
+        const float shadowH = std::clamp (shadowW * 0.10f, 4.0f, 9.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.30f * stageAlpha));
+        g.fillEllipse (srcFloorX - shadowW * 0.5f, srcFloorY - shadowH * 0.45f, shadowW, shadowH);
 
         juce::Rectangle<float> srcDest (srcFloorX - drawW * 0.5f, srcFloorY - drawH + yNudge, drawW, drawH);
         g.setOpacity (stageAlpha);
@@ -690,8 +784,8 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     }
     else if (sourceIdx >= 4)
     {
-        g.setColour (juce::Colours::black.withAlpha (0.38f * stageAlpha));
-        g.fillEllipse (srcFloorX - 46.0f * roomScale, srcFloorY - 4.0f, 92.0f * roomScale, 10.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.30f * stageAlpha));
+        g.fillEllipse (srcFloorX - 42.0f * roomScale, srcFloorY - 4.0f, 84.0f * roomScale, 8.0f);
         drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, sourceIdx, roomScale, stageAlpha);
     }
 
@@ -774,7 +868,7 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         g.setColour (col.withAlpha ((active ? 0.95f : 0.58f) * alpha));
         g.drawEllipse (base.x - haloRx, base.y - haloRy, haloRx * 2.0f, haloRy * 2.0f, active ? 1.8f : 1.1f);
 
-        const auto& mImg = micImgs[static_cast<size_t> (idx)];
+        const auto& mImg = assets->micImgs[static_cast<size_t> (idx)];
         float widthStretch = 1.0f;
         if (idx == 1)
             widthStretch = juce::jmap (pairW, 0.0f, 1.5f, 0.88f, 1.12f);
@@ -969,8 +1063,6 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     setLookAndFeel (&metalLAF);
     setSize (1260, 790);
 
-    loadEmbeddedImages();
-
     addAndMakeVisible (vuMeter);
     addAndMakeVisible (roomPad);
 
@@ -1104,7 +1196,8 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
 
     setupKnob (liveFxTimeSlider, liveFxTimeLbl, "SLAP (ms)");
     setupKnob (liveFxMixSlider,  liveFxMixLbl,  "FX BLEND");
-    setupKnob (driveSlider,      driveLbl,      "CONSOLE DRIVE");
+    setupKnob (inGainSlider,     inGainLbl,     "INPUT");
+    setupKnob (driveSlider,      driveLbl,      "DRIVE");
 
     setupStandKnob (mic1GainSlider, mic1SelBtn, "1: CLOSE",   0);
     setupStandKnob (mic2GainSlider, mic2SelBtn, "2: FOH",     1);
@@ -1234,6 +1327,7 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     liveFxTimeSlider.updateText();
 
     liveFxMixAtt  = std::make_unique<SliderAtt> (v, "liveFxMix", liveFxMixSlider);
+    inGainAtt     = std::make_unique<SliderAtt> (v, "inputGain", inGainSlider);
     driveAtt      = std::make_unique<SliderAtt> (v, "consoleDrive", driveSlider);
     mic1GainAtt   = std::make_unique<SliderAtt> (v, "mic1Gain", mic1GainSlider);
     mic2GainAtt   = std::make_unique<SliderAtt> (v, "mic2Gain", mic2GainSlider);
@@ -1411,11 +1505,12 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
     setParam ("compMix", 1.0f);
     setParam ("compScLink", 1.0f);
     setParam ("compScFilter", 0.0f);
+    setParam ("inputGain", 0.0f);
     setParam ("outputGain", 0.0f);
 
     switch (idx)
     {
-        case 0: // 01. Stadium Rock Vocal (Slap + Throw)
+        case 0:
             setParam ("source", 0.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 2.0f); setParam ("liveFxTone", 1.0f); setParam ("liveFxTime", 95.0f); setParam ("liveFxMix", 0.36f);
             setMics (0.0f, 0.14f, 1.0f, 0.0f, 0.50f, 0.28f, -0.68f, 0.80f, 0.22f, 0.68f, 0.80f, 0.22f);
@@ -1423,7 +1518,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 0.0f); setParam ("compThresh", -18.0f);
             break;
 
-        case 1: // 02. Venue Club - Intimate Lead Vocal
+        case 1:
             setParam ("source", 0.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f); setParam ("roomDeMud", 1.0f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 0.0f); setParam ("liveFxTone", 0.0f); setParam ("liveFxTime", 82.0f); setParam ("liveFxMix", 0.26f);
             setMics (0.0f, 0.14f, 1.02f, -0.20f, 0.46f, 0.24f, -0.52f, 0.74f, 0.10f, 0.52f, 0.74f, 0.10f);
@@ -1431,7 +1526,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 1.0f); setParam ("compThresh", -16.0f);
             break;
 
-        case 2: // 03. Concert Hall - Epic Arena Vocal
+        case 2:
             setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 1.0f); setParam ("liveFxTone", 2.0f); setParam ("liveFxTime", 108.0f); setParam ("liveFxMix", 0.34f);
             setMics (0.0f, 0.18f, 0.96f, 0.0f, 0.54f, 0.36f, -0.72f, 0.82f, 0.28f, 0.72f, 0.82f, 0.28f);
@@ -1440,28 +1535,28 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 1.0f); setParam ("compThresh", -17.0f);
             break;
 
-        case 3: // 04. Venue - Live Drum Kit Punch
+        case 3:
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setMics (0.0f, 0.20f, 0.95f, 0.0f, 0.52f, 0.52f, -0.70f, 0.80f, 0.38f, 0.70f, 0.80f, 0.38f);
             setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.30f); setParam ("eqLow", 2.4f); setParam ("eqMid", 1.4f);
             setParam ("compType", 0.0f); setParam ("compThresh", -20.0f); setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.42f);
             break;
 
-        case 4: // 05. Stadium - Massive Arena Drums
+        case 4:
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f); setParam ("roomAirTail", 0.62f);
             setMics (0.0f, 0.20f, 0.92f, 0.0f, 0.56f, 0.56f, -0.82f, 0.88f, 0.58f, 0.82f, 0.88f, 0.58f);
             setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.28f); setParam ("eqLow", 2.2f);
             setParam ("compType", 0.0f); setParam ("compThresh", -22.0f); setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.50f);
             break;
 
-        case 5: // 06. Concert Hall - Live Full Band
+        case 5:
             setParam ("chainOrder", 4.0f); setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f); setParam ("roomAirTail", 0.52f);
             setMics (0.0f, 0.24f, 0.94f, 0.0f, 0.56f, 0.46f, -0.68f, 0.82f, 0.34f, 0.68f, 0.82f, 0.34f);
             setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.18f);
             setParam ("compType", 2.0f); setParam ("compThresh", -14.0f);
             break;
 
-        case 6: // 07. Venue - Rock Guitar Cab Live
+        case 6:
             setParam ("chainOrder", 2.0f); setParam ("source", 4.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 0.0f); setParam ("liveFxTone", 0.0f); setParam ("liveFxTime", 78.0f); setParam ("liveFxMix", 0.20f);
             setMics (0.06f, 0.14f, 1.04f, -0.32f, 0.48f, 0.32f, -0.58f, 0.74f, 0.18f, 0.58f, 0.74f, 0.18f);
@@ -1469,7 +1564,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 0.0f); setParam ("compThresh", -18.0f);
             break;
 
-        case 7: // 08. Stadium - Wide Stereo Guitar Wall
+        case 7:
             setParam ("chainOrder", 2.0f); setParam ("source", 5.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 1.0f); setParam ("liveFxTone", 2.0f); setParam ("liveFxTime", 112.0f); setParam ("liveFxMix", 0.28f);
             setMics (0.0f, 0.20f, 0.94f, 0.0f, 0.54f, 0.46f, -0.80f, 0.84f, 0.44f, 0.80f, 0.84f, 0.44f);
@@ -1477,27 +1572,27 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 1.0f); setParam ("compThresh", -16.0f);
             break;
 
-        case 8: // 09. Venue - Live Bass Rig Weight
+        case 8:
             setParam ("chainOrder", 2.0f); setParam ("source", 6.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f); setParam ("roomAirTail", 0.20f);
             setMics (0.0f, 0.15f, 1.05f, -0.24f, 0.46f, 0.20f, -0.48f, 0.72f, 0.0f, 0.48f, 0.72f, 0.0f);
             setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.32f); setParam ("eqLow", 2.6f);
             setParam ("compType", 1.0f); setParam ("compThresh", -18.0f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 9: // 10. JBL PA Wedge - Stage Re-Mic
+        case 9:
             setParam ("chainOrder", 2.0f); setParam ("source", 3.0f); setParam ("monitorType", 2.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setMics (0.0f, 0.22f, 0.96f, 0.0f, 0.52f, 0.42f, -0.64f, 0.78f, 0.30f, 0.64f, 0.78f, 0.30f);
             setParam ("eqType", 3.0f); setParam ("eqTubeModel", 3.0f); setParam ("consoleDrive", 0.18f);
             setParam ("compType", 0.0f); setParam ("compThresh", -16.0f);
             break;
 
-        case 10: // 11. Pure Parallel Slap & Throw (No Stage)
+        case 10:
             setParam ("roomOn", 0.0f); setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 2.0f); setParam ("liveFxTone", 1.0f); setParam ("liveFxTime", 96.0f); setParam ("liveFxMix", 0.42f);
             setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.14f); setParam ("eqHpf", 85.0f);
             setParam ("compType", 1.0f); setParam ("compThresh", -16.0f);
             break;
 
-        case 11: // 12. Concert Hall - 100% Wet Reverb Bus
+        case 11:
             setParam ("mode", 0.0f); setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.65f);
             setMics (0.0f, 0.18f, 0.0f, 0.0f, 0.52f, 0.65f, -0.78f, 0.84f, 0.65f, 0.78f, 0.84f, 0.65f);
             setParam ("eqOn", 1.0f); setParam ("eqHpf", 140.0f); setParam ("compOn", 0.0f);
@@ -1508,55 +1603,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
 
     const int finalSrc = static_cast<int> (audioProcessor.apvts.getRawParameterValue ("source")->load());
     sourceBox.setSelectedItemIndex (finalSrc, juce::dontSendNotification);
-}
-
-void ShangriLiveStudioEditor::loadEmbeddedImages()
-{
-#if HAS_CUSTOM_ASSETS
-    for (int i = 0; i < BinaryData::namedResourceListSize; ++i)
-    {
-        juce::String resName (BinaryData::namedResourceList[i]);
-        int dataSize = 0;
-        if (const char* data = BinaryData::getNamedResource (BinaryData::namedResourceList[i], dataSize))
-        {
-            auto img = juce::ImageFileFormat::loadFrom (data, static_cast<size_t> (dataSize));
-            if (! img.isValid()) continue;
-
-            if (resName.containsIgnoreCase ("room_stadium"))
-                roomPad.setStadiumImage (img);
-            else if (resName.containsIgnoreCase ("room_concert"))
-                roomPad.setConcertImage (img);
-            else if (resName.containsIgnoreCase ("room_venue"))
-                roomPad.setVenueImage (img);
-            else if (resName.containsIgnoreCase ("chassis_metal"))
-                chassisImage = img;
-            else if (resName.containsIgnoreCase ("chassis") && ! chassisImage.isValid())
-                chassisImage = img;
-            else if (resName.containsIgnoreCase ("src_vocals"))
-                roomPad.setSourceImage (0, img);
-            else if (resName.containsIgnoreCase ("src_drums"))
-                roomPad.setSourceImage (1, img);
-            else if (resName.containsIgnoreCase ("src_ensemble"))
-                roomPad.setSourceImage (2, img);
-            else if (resName.containsIgnoreCase ("src_monitors"))
-                roomPad.setSourceImage (3, img);
-            else if (resName.containsIgnoreCase ("src_guitar_mono"))
-                roomPad.setSourceImage (4, img);
-            else if (resName.containsIgnoreCase ("src_guitar_stereo"))
-                roomPad.setSourceImage (5, img);
-            else if (resName.containsIgnoreCase ("src_bass"))
-                roomPad.setSourceImage (6, img);
-            else if (resName.containsIgnoreCase ("mic_stage_close"))
-                roomPad.setMicImage (0, img);
-            else if (resName.containsIgnoreCase ("mic_foh_pair"))
-                roomPad.setMicImage (1, img);
-            else if (resName.containsIgnoreCase ("mic_shotgun_l"))
-                roomPad.setMicImage (2, img);
-            else if (resName.containsIgnoreCase ("mic_shotgun_r"))
-                roomPad.setMicImage (3, img);
-        }
-    }
-#endif
 }
 
 void ShangriLiveStudioEditor::openIRFileChooser()
@@ -1621,13 +1667,22 @@ void ShangriLiveStudioEditor::setupCombo (juce::ComboBox& box, const juce::Strin
     addAndMakeVisible (label);
 }
 
-void ShangriLiveStudioEditor::paint (juce::Graphics& g)
+void ShangriLiveStudioEditor::rebuildBackgroundCache()
 {
+    const int w = std::max (1, getWidth());
+    const int h = std::max (1, getHeight());
+    constexpr int retinaScale = 2;
+
+    cachedBgImage = juce::Image (juce::Image::RGB, w * retinaScale, h * retinaScale, true);
+    juce::Graphics g (cachedBgImage);
+    g.addTransform (juce::AffineTransform::scale (static_cast<float> (retinaScale)));
+    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+
     auto bounds = getLocalBounds();
 
-    if (chassisImage.isValid())
+    if (assets->chassisImage.isValid())
     {
-        g.drawImage (chassisImage, bounds.toFloat(), juce::RectanglePlacement::fillDestination);
+        g.drawImage (assets->chassisImage, bounds.toFloat(), juce::RectanglePlacement::fillDestination);
         g.setColour (juce::Colour (0xff0c1016).withAlpha (0.24f));
         g.fillRect (bounds);
         bounds.removeFromLeft (18);
@@ -1636,7 +1691,7 @@ void ShangriLiveStudioEditor::paint (juce::Graphics& g)
     else
     {
         juce::ColourGradient bg (juce::Colour (0xff232a34), 0.0f, 0.0f,
-                                 juce::Colour (0xff10141a), 0.0f, static_cast<float> (getHeight()), false);
+                                 juce::Colour (0xff10141a), 0.0f, static_cast<float> (h), false);
         g.setGradientFill (bg);
         g.fillRect (bounds);
 
@@ -1647,8 +1702,8 @@ void ShangriLiveStudioEditor::paint (juce::Graphics& g)
             g.setGradientFill (steel);
             g.fillRect (r);
             g.setColour (juce::Colour (0xff5c6c80).withAlpha (0.35f));
-            g.drawVerticalLine (r.getX() + 1, 0.0f, static_cast<float> (getHeight()));
-            g.drawVerticalLine (r.getRight() - 2, 0.0f, static_cast<float> (getHeight()));
+            g.drawVerticalLine (r.getX() + 1, 0.0f, static_cast<float> (h));
+            g.drawVerticalLine (r.getRight() - 2, 0.0f, static_cast<float> (h));
         };
         drawSteelRail (bounds.removeFromLeft (18));
         drawSteelRail (bounds.removeFromRight (18));
@@ -1709,6 +1764,21 @@ void ShangriLiveStudioEditor::paint (juce::Graphics& g)
         g.drawHorizontalLine (394, 36.0f, 268.0f);
         g.drawVerticalLine (916, 598.0f, 766.0f);
     }
+
+    cachedBgExpanded = stageExpanded;
+    cachedBgW = w;
+    cachedBgH = h;
+}
+
+void ShangriLiveStudioEditor::paint (juce::Graphics& g)
+{
+    if (! cachedBgImage.isValid() || cachedBgExpanded != stageExpanded
+        || cachedBgW != getWidth() || cachedBgH != getHeight())
+    {
+        rebuildBackgroundCache();
+    }
+
+    g.drawImage (cachedBgImage, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
 }
 
 void ShangriLiveStudioEditor::resized()
@@ -1734,7 +1804,7 @@ void ShangriLiveStudioEditor::resized()
         &liveFxBtn, &liveFxModeLbl, &liveFxModeBox, &liveFxToneLbl, &liveFxToneBox,
         &liveFxTimeLbl, &liveFxTimeSlider, &liveFxMixLbl, &liveFxMixSlider,
         &sourceLbl, &sourceBox, &monitorLbl, &monitorBox, &roomLbl, &roomBox, &wallsLbl, &wallsBox,
-        &eqTubeLbl, &eqTubeBox, &driveLbl, &driveSlider,
+        &eqTubeLbl, &eqTubeBox, &inGainLbl, &inGainSlider, &driveLbl, &driveSlider,
         &chamberOnBtn, &chamberLbl, &chamberBox, &loadIRBtn, &irNameLbl,
         &chMixLbl, &chMixSlider, &chDecayLbl, &chDecaySlider, &chPreLbl, &chPreSlider, &chWidthLbl, &chWidthSlider,
         &eqOnBtn, &eqTypeLbl, &eqTypeBox,
@@ -1778,7 +1848,8 @@ void ShangriLiveStudioEditor::resized()
     wallsLbl.setBounds    (156, 337, 112, 12); wallsBox.setBounds    (156, 350, 112, 22);
 
     eqTubeLbl.setBounds   (54,  402, 196, 12); eqTubeBox.setBounds   (54,  415, 196, 22);
-    driveLbl.setBounds    (85,  444, 134, 12); driveSlider.setBounds (114, 458, 76,  86);
+    inGainLbl.setBounds   (46,  444, 92,  12); inGainSlider.setBounds (56,  458, 70, 82);
+    driveLbl.setBounds    (166, 444, 92,  12); driveSlider.setBounds  (176, 458, 70, 82);
 
     roomDeMudBtn.setBounds  (640, 113, 80,  20);
     mainStereoBtn.setBounds (728, 113, 114, 20);
