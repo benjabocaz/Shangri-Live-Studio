@@ -68,6 +68,48 @@ namespace
         img = argb;
     }
 
+    void removeBlackBackground (juce::Image& img)
+    {
+        if (! img.isValid()) return;
+
+        juce::Image argb = img.convertedToFormat (juce::Image::ARGB);
+        const int w = argb.getWidth();
+        const int h = argb.getHeight();
+        juce::Image::BitmapData data (argb, juce::Image::BitmapData::readWrite);
+
+        for (int y = 0; y < h; ++y)
+        {
+            for (int x = 0; x < w; ++x)
+            {
+                const auto px = data.getPixelColour (x, y);
+                const int r = static_cast<int> (px.getRed());
+                const int g = static_cast<int> (px.getGreen());
+                const int b = static_cast<int> (px.getBlue());
+                const int maxC = std::max ({ r, g, b });
+
+                if (maxC <= 18)
+                {
+                    data.setPixelColour (x, y, juce::Colour (0x00000000));
+                }
+                else
+                {
+                    const float norm  = std::clamp ((static_cast<float> (maxC) - 18.0f) / 237.0f, 0.0f, 1.0f);
+                    const float alpha = std::pow (norm, 0.72f);
+                    const float boost = std::min (1.0f / std::max (alpha, 0.05f), 2.1f);
+
+                    const auto nr = static_cast<juce::uint8> (std::clamp (static_cast<int> (std::round (r * boost)), 0, 255));
+                    const auto ng = static_cast<juce::uint8> (std::clamp (static_cast<int> (std::round (g * boost)), 0, 255));
+                    const auto nb = static_cast<juce::uint8> (std::clamp (static_cast<int> (std::round (b * boost)), 0, 255));
+                    const auto na = static_cast<juce::uint8> (std::clamp (static_cast<int> (std::round (alpha * 255.0f)), 0, 255));
+
+                    data.setPixelColour (x, y, juce::Colour::fromRGBA (nr, ng, nb, na));
+                }
+            }
+        }
+
+        img = argb;
+    }
+
     struct VenueGeometry
     {
         float yTopRatio  = 0.69f;
@@ -106,7 +148,13 @@ SharedLiveAssets::SharedLiveAssets()
             auto img = juce::ImageFileFormat::loadFrom (data, static_cast<size_t> (dataSize));
             if (! img.isValid()) continue;
 
-            if (resName.containsIgnoreCase ("room_stadium"))
+            if (resName.containsIgnoreCase ("neon_shangrilive"))
+            {
+                auto n = fitImageToMax (img, 900, 200);
+                removeBlackBackground (n);
+                neonTitleImg = n;
+            }
+            else if (resName.containsIgnoreCase ("room_stadium"))
                 stadiumImg = fitImageToMax (img, 1400, 700);
             else if (resName.containsIgnoreCase ("room_concert"))
                 concertImg = fitImageToMax (img, 1400, 700);
@@ -1715,14 +1763,31 @@ void ShangriLiveStudioEditor::rebuildBackgroundCache()
     g.setColour (juce::Colour (0xff5cb8ed).withAlpha (0.55f));
     g.drawHorizontalLine (header.getBottom() - 1, static_cast<float> (header.getX()), static_cast<float> (header.getRight()));
 
-    g.setColour (juce::Colour (0xfff0f6fc));
-    g.setFont (juce::Font (juce::FontOptions (21.0f).withStyle ("Bold")));
-    g.drawText ("SHANGRI-LIVE STUDIO", header.reduced (14, 8).removeFromTop (26), juce::Justification::centredLeft);
+    if (assets->neonTitleImg.isValid())
+    {
+        const juce::Rectangle<float> neonRect (static_cast<float> (header.getX()) + 12.0f,
+                                               static_cast<float> (header.getY()) + 4.0f,
+                                               348.0f, 42.0f);
+        g.drawImage (assets->neonTitleImg, neonRect,
+                     juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid | juce::RectanglePlacement::onlyReduceInSize);
 
-    g.setColour (juce::Colour (0xff64c2f5));
-    g.setFont (juce::Font (juce::FontOptions (9.6f).withStyle ("Bold")));
-    g.drawText ("FOH LIVE VENUES  |  3D 4-MIC STAGE  |  PARALLEL CONCERT FX",
-                header.reduced (14, 0).withTrimmedTop (38), juce::Justification::centredLeft);
+        g.setColour (juce::Colour (0xff64c2f5));
+        g.setFont (juce::Font (juce::FontOptions (9.0f).withStyle ("Bold")));
+        g.drawText ("FOH LIVE VENUES  |  3D 4-MIC STAGE  |  PARALLEL CONCERT FX",
+                    juce::Rectangle<int> (header.getX() + 14, header.getY() + 49, 358, 14),
+                    juce::Justification::centredLeft);
+    }
+    else
+    {
+        g.setColour (juce::Colour (0xfff0f6fc));
+        g.setFont (juce::Font (juce::FontOptions (21.0f).withStyle ("Bold")));
+        g.drawText ("SHANGRI-LIVE STUDIO", header.reduced (14, 8).removeFromTop (26), juce::Justification::centredLeft);
+
+        g.setColour (juce::Colour (0xff64c2f5));
+        g.setFont (juce::Font (juce::FontOptions (9.6f).withStyle ("Bold")));
+        g.drawText ("FOH LIVE VENUES  |  3D 4-MIC STAGE  |  PARALLEL CONCERT FX",
+                    header.reduced (14, 0).withTrimmedTop (38), juce::Justification::centredLeft);
+    }
 
     auto presetBar = bounds.removeFromTop (32);
     g.setColour (juce::Colour (0xff12171f).withAlpha (0.90f));
