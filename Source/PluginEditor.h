@@ -12,6 +12,7 @@ struct SharedLiveAssets
     SharedLiveAssets();
 
     juce::Image chassisImage;
+    juce::Image neonTitleImg;
     juce::Image venueImg, concertImg, stadiumImg;
     std::array<juce::Image, 7> sourceImgs;
     std::array<juce::Image, 4> micImgs; // 0: Stage Close, 1: FOH Pair, 2: Shotgun L, 3: Shotgun R
