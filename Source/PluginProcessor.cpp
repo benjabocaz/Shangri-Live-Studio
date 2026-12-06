@@ -88,7 +88,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
         }, 0));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("phaseAlign", "Phase Safe Auto-Align", true));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("phaseInvert", "Polarity Invert", false));
-    p.push_back (std::make_unique<juce::AudioParameterBool> ("hqMode", "Mixing 4x HQ (OFF = Tracking 0ms)", true));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("hqMode", "Mixing 2x HQ (OFF = Tracking 0ms)", true));
 
     // Live Concert FX (Slapback / Throw Delay paralelo)
     p.push_back (std::make_unique<juce::AudioParameterBool> ("liveFxOn", "Live Concert FX ON", false));
@@ -103,7 +103,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("liveFxTime", "Slap Time (ms)", 45.0f, 160.0f, 92.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("liveFxMix",  "FX Blend",        0.0f,   1.0f,  0.32f));
 
-    // Recinto 3D, 7 Fuentes, Estéreo, DE-MUD y AIR / TAIL
+    // Recinto 3D, 7 Fuentes, Estereo, DE-MUD y AIR / TAIL
     p.push_back (std::make_unique<juce::AudioParameterBool> ("roomOn", "Stage Power", true));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("roomDeMud", "Stage De-Mud", false));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("mainStereo", "Stage Close Stereo", false));
@@ -144,7 +144,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Y", "Shotgun R Y",  0.0f, 1.0f,  0.80f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Gain", "Shotgun R Level", 0.0f, 1.5f, 0.00f));
 
-    // Cámaras / IR
+    // Camaras / IR
     p.push_back (std::make_unique<juce::AudioParameterBool> ("chamberOn", "Chamber Power", true));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "chamberType", "Chamber", juce::StringArray {
@@ -209,16 +209,19 @@ void ShangriLiveStudioProcessor::prepareToPlay (double sampleRate, int samplesPe
     monitorVoicing.prepare (sampleRate);
     cabVoicing.prepare (sampleRate);
 
-    liveConcertFX.prepare (sampleRate);
-    consoleChain.prepare (sampleRate, samplesPerBlock);
+    liveConcertFX.prepare  (sampleRate);
+    consoleChain.prepare   (sampleRate, samplesPerBlock);
     acousticEngine.prepare (sampleRate, samplesPerBlock);
-    chamberScratch.setSize (2, std::max (1, samplesPerBlock));
-    dryTapBuffer.setSize   (2, std::max (1, samplesPerBlock));
 
-    smoothedInGain.reset (sampleRate, 0.020);
-    smoothedInGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (loadParam (pInputGain)));
+    // Pre-asignacion holgada para evitar realocaciones en el hilo de audio ante bloques variables de Logic
+    const int safeScratchSamples = std::max (4096, samplesPerBlock * 2);
+    chamberScratch.setSize (2, safeScratchSamples, false, false, true);
+    dryTapBuffer.setSize   (2, safeScratchSamples, false, false, true);
+
+    smoothedInGain.reset  (sampleRate, 0.020);
+    smoothedInGain.setCurrentAndTargetValue  (AnalogDspFast::fastDbToGain (loadParam (pInputGain)));
     smoothedOutGain.reset (sampleRate, 0.020);
-    smoothedOutGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (loadParam (pOutputGain)));
+    smoothedOutGain.setCurrentAndTargetValue (AnalogDspFast::fastDbToGain (loadParam (pOutputGain)));
 
     const bool hqMode = loadParam (pHqMode) >= 0.5f;
     lastHqMode = hqMode;
@@ -261,7 +264,6 @@ void ShangriLiveStudioProcessor::updateFiltersAndChain (bool force)
     }
 
     const int eqType      = static_cast<int> (loadParam (pEqType));
-    const int tubeModel   = static_cast<int> (loadParam (pEqTubeModel));
     const float hpf       = loadParam (pEqHpf);
     const int lowFreqIdx  = static_cast<int> (loadParam (pEqLowFreq));
     const float low       = loadParam (pEqLow);
@@ -270,13 +272,13 @@ void ShangriLiveStudioProcessor::updateFiltersAndChain (bool force)
     const int highFreqIdx = static_cast<int> (loadParam (pEqHighFreq));
     const float high      = loadParam (pEqHigh);
 
-    if (force || eqType != lastEqType || tubeModel != lastTubeModel
+    if (force || eqType != lastEqType
         || lowFreqIdx != lastLowF || midFreqIdx != lastMidF || highFreqIdx != lastHighF
         || std::abs (hpf - lastHpf) > 0.05f || std::abs (low - lastLow) > 0.01f
         || std::abs (mid - lastMid) > 0.01f || std::abs (high - lastHigh) > 0.01f)
     {
-        consoleChain.updateEq (eqType, hpf, lowFreqIdx, low, midFreqIdx, mid, highFreqIdx, high, false, tubeModel);
-        lastEqType = eqType; lastTubeModel = tubeModel;
+        consoleChain.updateEq (eqType, hpf, lowFreqIdx, low, midFreqIdx, mid, highFreqIdx, high);
+        lastEqType = eqType;
         lastLowF = lowFreqIdx; lastMidF = midFreqIdx; lastHighF = highFreqIdx;
         lastHpf = hpf; lastLow = low; lastMid = mid; lastHigh = high;
     }
@@ -324,7 +326,7 @@ void ShangriLiveStudioProcessor::processRoomStage (juce::AudioBuffer<float>& buf
     cfg.phaseInvert       = loadParam (pPhaseInvert) >= 0.5f;
     cfg.mainStereo        = loadParam (pMainStereo) >= 0.5f;
     cfg.deMudOn           = loadParam (pRoomDeMud) >= 0.5f;
-    cfg.soloStandIdx      = soloStandIndex.load (std::memory_order_relaxed);
+    cfg.soloMask          = soloMask.load (std::memory_order_relaxed);
     cfg.pairSpread        = loadParam (pPairSpread);
     cfg.roomAirTail       = loadParam (pRoomAirTail);
     cfg.roomParallelCrush = parOn && (parRoute == 1);
@@ -337,7 +339,7 @@ void ShangriLiveStudioProcessor::processRoomStage (juce::AudioBuffer<float>& buf
     acousticEngine.processMultiMicRoom (buffer, cfg);
 }
 
-void ShangriLiveStudioProcessor::processConsoleStage (juce::AudioBuffer<float>& buffer, bool speakerBreakup, bool hqMode)
+void ShangriLiveStudioProcessor::processConsoleStage (juce::AudioBuffer<float>& buffer, bool hqMode)
 {
     const int order    = static_cast<int> (loadParam (pChainOrder));
     const bool parOn   = loadParam (pParCompOn) >= 0.5f;
@@ -353,7 +355,6 @@ void ShangriLiveStudioProcessor::processConsoleStage (juce::AudioBuffer<float>& 
     s.parallelAmount = loadParam (pParCompAmt);
     s.tubeCircuit    = static_cast<int> (loadParam (pEqTubeModel));
     s.tubeDrive      = loadParam (pConsoleDrive);
-    s.speakerBreakup = speakerBreakup;
 
     consoleChain.processBlock (buffer, s);
 }
@@ -386,7 +387,7 @@ void ShangriLiveStudioProcessor::processChamberStage (const juce::AudioBuffer<fl
     const float parAmt  = loadParam (pParCompAmt);
 
     acousticEngine.processChamber (feedBuffer, outputBuffer, chamberScratch, enabled, chType, chMix, chDec, chPre, chWid,
-                                   false, parOn && (parRoute == 2), parAmt);
+                                   parOn && (parRoute == 2), parAmt);
 }
 
 void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -399,9 +400,10 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     if (getTotalNumInputChannels() == 1 && buffer.getNumChannels() >= 2)
         buffer.copyFrom (1, 0, buffer, 0, 0, numSamples);
 
-    const float targetInGain = juce::Decibels::decibelsToGain (loadParam (pInputGain));
+    const float targetInGain = AnalogDspFast::fastDbToGain (loadParam (pInputGain));
     smoothedInGain.setTargetValue (targetInGain);
-    smoothedInGain.applyGain (buffer, numSamples);
+    if (smoothedInGain.isSmoothing() || std::abs (targetInGain - 1.0f) > 1.0e-5f)
+        smoothedInGain.applyGain (buffer, numSamples);
 
     const bool hqMode = loadParam (pHqMode) >= 0.5f;
     if (hqMode != lastHqMode)
@@ -414,26 +416,26 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     if (buffer.getNumChannels() >= 2)
     {
-        const int modeIdx  = static_cast<int> (loadParam (pMode));
-        const int order    = static_cast<int> (loadParam (pChainOrder));
-        const bool roomOn  = loadParam (pRoomOn) >= 0.5f;
-        const bool phaseOk = loadParam (pPhaseAlign) >= 0.5f;
-        const int soloIdx  = soloStandIndex.load (std::memory_order_relaxed);
+        const int modeIdx       = static_cast<int> (loadParam (pMode));
+        const int order         = static_cast<int> (loadParam (pChainOrder));
+        const bool roomOn       = loadParam (pRoomOn) >= 0.5f;
+        const bool phaseOk      = loadParam (pPhaseAlign) >= 0.5f;
+        const std::uint8_t mask = soloMask.load (std::memory_order_relaxed);
 
         const bool liveFxActive = (loadParam (pLiveFxOn) >= 0.5f)
                                   && (loadParam (pLiveFxMix) > 0.001f);
         const bool chamberActive = (loadParam (pChamberOn) >= 0.5f)
                                    && (loadParam (pChamberMix) > 0.001f);
         const bool needParallelTap = liveFxActive || chamberActive;
-        constexpr bool hasSpeaker = false;
 
         if (needParallelTap && (dryTapBuffer.getNumChannels() < 2 || dryTapBuffer.getNumSamples() < numSamples))
             dryTapBuffer.setSize (2, numSamples, false, false, true);
 
         float extraPreDelayMs = 0.0f;
+        const bool mainSoloOk = (mask == 0) || ((mask & 0x01u) != 0);
         const bool mainActive = roomOn && (modeIdx == 1)
                                 && (loadParam (pMicGain[0]) > 0.005f)
-                                && (soloIdx < 0 || soloIdx == 0);
+                                && mainSoloOk;
         if (mainActive && ! phaseOk)
         {
             extraPreDelayMs += AcousticEngine::computeMainDirectDelayMs (
@@ -444,7 +446,7 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
         if (order == 0 || order == 1)
         {
-            processConsoleStage (buffer, hasSpeaker, hqMode);
+            processConsoleStage (buffer, hqMode);
             processSourceVoicingStage (buffer, roomOn);
 
             if (needParallelTap)
@@ -461,7 +463,7 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         {
             processSourceVoicingStage (buffer, roomOn);
             processRoomStage (buffer, modeIdx, roomOn);
-            processConsoleStage (buffer, hasSpeaker, hqMode);
+            processConsoleStage (buffer, hqMode);
 
             if (needParallelTap)
             {
@@ -485,39 +487,72 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             processRoomStage (buffer, modeIdx, roomOn);
             processLiveFxStage (dryTapBuffer, buffer, extraPreDelayMs);
             processChamberStage (dryTapBuffer, buffer, extraPreDelayMs);
-            processConsoleStage (buffer, hasSpeaker, hqMode);
+            processConsoleStage (buffer, hqMode);
         }
     }
 
-    const float targetOutGain = juce::Decibels::decibelsToGain (loadParam (pOutputGain));
+    const float targetOutGain = AnalogDspFast::fastDbToGain (loadParam (pOutputGain));
     smoothedOutGain.setTargetValue (targetOutGain);
-    smoothedOutGain.applyGain (buffer, numSamples);
+    if (smoothedOutGain.isSmoothing() || std::abs (targetOutGain - 1.0f) > 1.0e-5f)
+        smoothedOutGain.applyGain (buffer, numSamples);
 
-    // Techo de seguridad suave en el Master (100% transparente bajo -1.0 dBFS, ceiling en -0.3 dBFS)
+    // Techo de seguridad suave (-0.3 dBFS) + medicion RMS fusionados en 1 sola pasada sobre memoria
     constexpr float softThresh  = 0.89125f;
     constexpr float softCeiling = 0.96605f;
     constexpr float softHead    = softCeiling - softThresh;
     constexpr float invSoftHead = 1.0f / softHead;
 
     const int numCh = std::min (2, buffer.getNumChannels());
-    for (int ch = 0; ch < numCh; ++ch)
+    float sumSqL = 0.0f;
+    float sumSqR = 0.0f;
+
+    if (numCh == 2)
     {
-        auto* data = buffer.getWritePointer (ch);
+        auto* dataL = buffer.getWritePointer (0);
+        auto* dataR = buffer.getWritePointer (1);
         for (int i = 0; i < numSamples; ++i)
         {
-            const float x = data[i];
-            const float ax = std::abs (x);
-            if (ax > softThresh)
+            float xL = dataL[i];
+            const float axL = std::abs (xL);
+            if (axL > softThresh)
             {
-                const float shaped = softThresh + softHead * AnalogDspFast::fastTanh ((ax - softThresh) * invSoftHead);
-                data[i] = (x >= 0.0f) ? shaped : -shaped;
+                const float sh = softThresh + softHead * AnalogDspFast::fastTanh ((axL - softThresh) * invSoftHead);
+                xL = (xL >= 0.0f) ? sh : -sh;
+                dataL[i] = xL;
             }
+            sumSqL += xL * xL;
+
+            float xR = dataR[i];
+            const float axR = std::abs (xR);
+            if (axR > softThresh)
+            {
+                const float sh = softThresh + softHead * AnalogDspFast::fastTanh ((axR - softThresh) * invSoftHead);
+                xR = (xR >= 0.0f) ? sh : -sh;
+                dataR[i] = xR;
+            }
+            sumSqR += xR * xR;
+        }
+    }
+    else if (numCh == 1)
+    {
+        auto* dataL = buffer.getWritePointer (0);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            float xL = dataL[i];
+            const float axL = std::abs (xL);
+            if (axL > softThresh)
+            {
+                const float sh = softThresh + softHead * AnalogDspFast::fastTanh ((axL - softThresh) * invSoftHead);
+                xL = (xL >= 0.0f) ? sh : -sh;
+                dataL[i] = xL;
+            }
+            sumSqL += xL * xL;
         }
     }
 
-    const float rms = 0.5f * (buffer.getRMSLevel (0, 0, numSamples)
-                            + (buffer.getNumChannels() > 1 ? buffer.getRMSLevel (1, 0, numSamples) : 0.0f));
-    outputVuDb.store (juce::Decibels::gainToDecibels (rms + 1e-6f), std::memory_order_relaxed);
+    const float invN = 1.0f / static_cast<float> (numSamples);
+    const float rms = 0.5f * (std::sqrt (sumSqL * invN) + std::sqrt (sumSqR * invN));
+    outputVuDb.store (AnalogDspFast::fastGainToDb (rms + 1e-6f), std::memory_order_relaxed);
 }
 
 juce::AudioProcessorEditor* ShangriLiveStudioProcessor::createEditor()
