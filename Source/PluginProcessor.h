@@ -57,7 +57,7 @@ private:
 
     void updateFiltersAndChain (bool force = false);
     void processSourceVoicingStage (juce::AudioBuffer<float>& buffer, bool roomOn);
-    void processRoomStage (juce::AudioBuffer<float>& buffer, int modeIdx, bool roomOn);
+    void processRoomStage (juce::AudioBuffer<float>& buffer, int modeIdx, bool roomOn, juce::AudioBuffer<float>* mainTapOut = nullptr);
     void processConsoleStage (juce::AudioBuffer<float>& buffer, bool hqMode);
     void processLiveFxStage (const juce::AudioBuffer<float>& feedBuffer,
                              juce::AudioBuffer<float>& outputBuffer,
