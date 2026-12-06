@@ -304,7 +304,7 @@ void ShangriLiveStudioProcessor::processSourceVoicingStage (juce::AudioBuffer<fl
     cabVoicing.processBuffer (buffer);
 }
 
-void ShangriLiveStudioProcessor::processRoomStage (juce::AudioBuffer<float>& buffer, int modeIdx, bool roomOn)
+void ShangriLiveStudioProcessor::processRoomStage (juce::AudioBuffer<float>& buffer, int modeIdx, bool roomOn, juce::AudioBuffer<float>* mainTapOut)
 {
     if (! roomOn)
     {
@@ -336,7 +336,7 @@ void ShangriLiveStudioProcessor::processRoomStage (juce::AudioBuffer<float>& buf
     cfg.micY    = { loadParam (pMicY[0]), loadParam (pMicY[1]), loadParam (pMicY[2]), loadParam (pMicY[3]) };
     cfg.micGain = { loadParam (pMicGain[0]), loadParam (pMicGain[1]), loadParam (pMicGain[2]), loadParam (pMicGain[3]) };
 
-    acousticEngine.processMultiMicRoom (buffer, cfg);
+    acousticEngine.processMultiMicRoom (buffer, cfg, mainTapOut);
 }
 
 void ShangriLiveStudioProcessor::processConsoleStage (juce::AudioBuffer<float>& buffer, bool hqMode)
@@ -431,38 +431,33 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         if (needParallelTap && (dryTapBuffer.getNumChannels() < 2 || dryTapBuffer.getNumSamples() < numSamples))
             dryTapBuffer.setSize (2, numSamples, false, false, true);
 
-        float extraPreDelayMs = 0.0f;
-        const bool mainSoloOk = (mask == 0) || ((mask & 0x01u) != 0);
-        const bool mainActive = roomOn && (modeIdx == 1)
-                                && (loadParam (pMicGain[0]) > 0.005f)
-                                && mainSoloOk;
-        if (mainActive && ! phaseOk)
-        {
-            extraPreDelayMs += AcousticEngine::computeMainDirectDelayMs (
-                static_cast<int> (loadParam (pRoom)),
-                loadParam (pMicX[0]),
-                loadParam (pMicY[0]));
-        }
+        (void) phaseOk;
+        (void) mask;
+
+        // En Live Stage con STAGE ON, LiveConcertFX y Chambers se alimentan del tap limpio de 1:STAGE CLOSE
+        // (post-EQ/Comp/Drive + nivel/distancia/solo de 1:STAGE CLOSE, sin barro de los atriles 2/3/4).
+        // En Reverb 100% Wet o con STAGE OFF, toman el tap directo post-EQ/Comp.
+        const bool useCloseMainTap = needParallelTap && roomOn && (modeIdx == 1);
 
         if (order == 0 || order == 1)
         {
             processConsoleStage (buffer, hqMode);
             processSourceVoicingStage (buffer, roomOn);
 
-            if (needParallelTap)
+            if (needParallelTap && ! useCloseMainTap)
             {
                 dryTapBuffer.copyFrom (0, 0, buffer, 0, 0, numSamples);
                 dryTapBuffer.copyFrom (1, 0, buffer, 1, 0, numSamples);
             }
 
-            processRoomStage (buffer, modeIdx, roomOn);
-            processLiveFxStage (dryTapBuffer, buffer, extraPreDelayMs);
-            processChamberStage (dryTapBuffer, buffer, extraPreDelayMs);
+            processRoomStage (buffer, modeIdx, roomOn, useCloseMainTap ? &dryTapBuffer : nullptr);
+            processLiveFxStage (dryTapBuffer, buffer, 0.0f);
+            processChamberStage (dryTapBuffer, buffer, 0.0f);
         }
         else if (order == 2 || order == 3)
         {
             processSourceVoicingStage (buffer, roomOn);
-            processRoomStage (buffer, modeIdx, roomOn);
+            processRoomStage (buffer, modeIdx, roomOn, nullptr);
             processConsoleStage (buffer, hqMode);
 
             if (needParallelTap)
@@ -478,15 +473,15 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         {
             processSourceVoicingStage (buffer, roomOn);
 
-            if (needParallelTap)
+            if (needParallelTap && ! useCloseMainTap)
             {
                 dryTapBuffer.copyFrom (0, 0, buffer, 0, 0, numSamples);
                 dryTapBuffer.copyFrom (1, 0, buffer, 1, 0, numSamples);
             }
 
-            processRoomStage (buffer, modeIdx, roomOn);
-            processLiveFxStage (dryTapBuffer, buffer, extraPreDelayMs);
-            processChamberStage (dryTapBuffer, buffer, extraPreDelayMs);
+            processRoomStage (buffer, modeIdx, roomOn, useCloseMainTap ? &dryTapBuffer : nullptr);
+            processLiveFxStage (dryTapBuffer, buffer, 0.0f);
+            processChamberStage (dryTapBuffer, buffer, 0.0f);
             processConsoleStage (buffer, hqMode);
         }
     }
