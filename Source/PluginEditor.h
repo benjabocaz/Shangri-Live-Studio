@@ -3,21 +3,49 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "PluginProcessor.h"
 #include <array>
+#include <cstdint>
+#include <map>
 
 //==============================================================================
-// Caché compartido de imágenes en RAM (1 sola copia para todas las instancias)
+// Cache compartido en RAM (1 sola copia para todas las instancias abiertas):
+// Imagenes base, perillas titanio 2x, caratulas VU FOH 2x, fondo chasis 2x
+// y fondos de las 3 salas (Venue / Concert Hall / Stadium) en Retina 2x.
+// Se libera 100% automaticamente al cerrar el ultimo editor abierto.
 //==============================================================================
 struct SharedLiveAssets
 {
     SharedLiveAssets();
+
+    const juce::Image& getOrCreateKnobCapCache (int diameterPx);
+    const juce::Image& getOrCreateVuFaceplate (int width, int height, bool showGR);
+    const juce::Image& getOrCreateEditorBg (int width, int height, bool stageExpanded);
+    const juce::Image& getOrCreateStageRoomBg (int roomIdx, int width, int height);
 
     juce::Image chassisImage;
     juce::Image neonTitleImg;
     juce::Image venueImg, concertImg, stadiumImg;
     std::array<juce::Image, 7> sourceImgs;
     std::array<juce::Image, 4> micImgs; // 0: Stage Close, 1: FOH Pair, 2: Shotgun L, 3: Shotgun R
+
+private:
+    std::map<int, juce::Image> knobCapCache;
+
+    juce::Image vuFaceOut, vuFaceGr;
+    int vuOutW = 0, vuOutH = 0;
+    int vuGrW  = 0, vuGrH  = 0;
+
+    juce::Image bgNormal, bgExpanded;
+    int bgNormW = 0, bgNormH = 0;
+    int bgExpW  = 0, bgExpH  = 0;
+
+    std::array<juce::Image, 3> stageRoomCache;
+    std::array<int, 3> stageRoomW { 0, 0, 0 }, stageRoomH { 0, 0, 0 };
 };
 
+//==============================================================================
+// TouringMetalLookAndFeel (Aluminio Cepillado + Titanio + Acentos Cyan/Plata)
+// Perillas compartidas en RAM Retina 2x — 0% duplicacion y minimo costo GPU
+//==============================================================================
 class TouringMetalLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
@@ -37,6 +65,9 @@ public:
 
     void drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
                            bool isHighlighted, bool isDown) override;
+
+private:
+    juce::SharedResourcePointer<SharedLiveAssets> assets;
 };
 
 class UserComboBox : public juce::ComboBox
@@ -51,6 +82,9 @@ public:
     }
 };
 
+//==============================================================================
+// AnalogVuMeter (Caratula FOH 2x pre-renderizada compartida + pausa isShowing())
+//==============================================================================
 class AnalogVuMeter : public juce::Component, private juce::Timer
 {
 public:
@@ -63,11 +97,16 @@ public:
 private:
     void timerCallback() override;
     ShangriLiveStudioProcessor& processor;
+    juce::SharedResourcePointer<SharedLiveAssets> assets;
     float smoothedNeedle = 0.0f;
     float lastPaintedNeedle = -1.0f;
     bool showGR = false;
 };
 
+//==============================================================================
+// Live4MicStagePad (Opaco + Punteros cacheados + 15 Hz + pausa isShowing()
+// + Fondos de sala 2x compartidos en SharedLiveAssets)
+//==============================================================================
 class Live4MicStagePad : public juce::Component, private juce::Timer
 {
 public:
@@ -96,7 +135,8 @@ private:
     struct VisualSnapshot
     {
         bool roomOn = true, phaseSafe = true, mainStereo = false;
-        int modeIdx = 1, roomIdx = 0, wallsLive = 1, sourceIdx = 0, monitorIdx = 2, soloIdx = -1;
+        int modeIdx = 1, roomIdx = 0, wallsLive = 1, sourceIdx = 0, monitorIdx = 2;
+        std::uint8_t soloMask = 0;
         float pairSpread = 1.0f;
         std::array<float, 4> x {}, y {}, g {};
 
@@ -104,7 +144,7 @@ private:
         {
             if (roomOn != o.roomOn || phaseSafe != o.phaseSafe || mainStereo != o.mainStereo
                 || modeIdx != o.modeIdx || roomIdx != o.roomIdx || wallsLive != o.wallsLive
-                || sourceIdx != o.sourceIdx || monitorIdx != o.monitorIdx || soloIdx != o.soloIdx
+                || sourceIdx != o.sourceIdx || monitorIdx != o.monitorIdx || soloMask != o.soloMask
                 || std::abs (pairSpread - o.pairSpread) > 0.001f)
                 return true;
 
@@ -118,6 +158,11 @@ private:
             return false;
         }
     };
+
+    inline float loadP (const std::atomic<float>* ptr) const noexcept
+    {
+        return ptr != nullptr ? ptr->load (std::memory_order_relaxed) : 0.0f;
+    }
 
     void timerCallback() override;
     VisualSnapshot captureSnapshot() const;
@@ -136,11 +181,17 @@ private:
     juce::AudioProcessorValueTreeState& apvts;
     juce::SharedResourcePointer<SharedLiveAssets> assets;
 
-    // Caché del fondo de sala en Retina 2x (ahorro de GPU)
-    juce::Image cachedRoomBg;
-    int cachedRoomIdx = -1;
-    int cachedBgW = 0;
-    int cachedBgH = 0;
+    // Punteros cacheados (cero busquedas de strings en timerCallback/paint/mouse)
+    std::atomic<float>* pRoomOn = nullptr;
+    std::atomic<float>* pPhaseAlign = nullptr;
+    std::atomic<float>* pMainStereo = nullptr;
+    std::atomic<float>* pMode = nullptr;
+    std::atomic<float>* pRoom = nullptr;
+    std::atomic<float>* pWalls = nullptr;
+    std::atomic<float>* pSource = nullptr;
+    std::atomic<float>* pMonitorType = nullptr;
+    std::atomic<float>* pPairSpread = nullptr;
+    std::array<std::atomic<float>*, 4> pMicX {}, pMicY {}, pMicGain {};
 
     VisualSnapshot lastSnapshot;
     bool snapshotInitialized = false;
@@ -168,7 +219,6 @@ public:
 
 private:
     void timerCallback() override;
-    void rebuildBackgroundCache();
     void openIRFileChooser();
     void applyFactoryPreset (int idx);
     void updateSoloButtonsUI();
@@ -186,11 +236,8 @@ private:
     AnalogVuMeter vuMeter;
     Live4MicStagePad roomPad;
 
-    // Caché pre-renderizado del fondo estático completo en Retina 2x (ahorro de GPU)
-    juce::Image cachedBgImage;
-    bool cachedBgExpanded = false;
-    int cachedBgW = 0;
-    int cachedBgH = 0;
+    // Puntero cacheado en editor (cero busquedas de strings en timerCallback)
+    std::atomic<float>* pMode = nullptr;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
     bool stageExpanded = false;
@@ -208,7 +255,7 @@ private:
     juce::ToggleButton snapCenterBtn { "SNAP CENTER" };
     juce::ToggleButton link34Btn     { "LINK 3+4" };
     juce::TextButton centerSelBtn    { "CENTER MIC" };
-    juce::ToggleButton hqModeBtn     { "MIXING 4x HQ" };
+    juce::ToggleButton hqModeBtn     { "MIXING 2x HQ" };
     juce::TextButton tipsBtn         { "i TIPS" };
     juce::TextButton expandStageBtn  { "EXPAND STAGE" };
 
