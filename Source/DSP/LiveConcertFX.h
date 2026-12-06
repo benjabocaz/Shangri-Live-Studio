@@ -3,8 +3,16 @@
 #include <array>
 #include <vector>
 #include <cmath>
+#include <cstring>
 #include <algorithm>
 
+//==============================================================================
+// LiveConcertFX v2.0 (Pro CPU / RAM):
+// - Buffers ajustados al milimetro: Slap 340 ms (128 KB) + Throw 1.36 s (512 KB)
+//   = 640 KB totales @ 48 kHz (vs 2.0 MB en v1.0, ahorra 1.36 MB por instancia)
+// - Almacenamiento contiguo L1/L2 friendly + limpieza progresiva en bypass (0 picos)
+// - Ejecuta SOLO Slap o SOLO Throw cuando el modo lo permite + fast-path smoothing
+//==============================================================================
 class LiveConcertFX
 {
 public:
@@ -13,23 +21,28 @@ public:
         sr = sampleRate > 0.0 ? sampleRate : 44100.0;
         const float fs = static_cast<float> (sr);
 
-        // Buffer de hasta 1.5 segundos por canal
-        size_t needed = static_cast<size_t> (sr * 1.5);
-        bufSize = 1;
-        while (bufSize < needed) bufSize <<= 1;
-        mask = bufSize - 1;
+        // Slap max ~320 ms (160 ms + 11.5 ms + extraPreDelay) -> 16384 muestras @ 48 kHz (128 KB estereo)
+        const size_t slapNeed = std::max<size_t> (256, static_cast<size_t> (sr * 0.34) + 32);
+        slapBufSize = 1;
+        while (slapBufSize < slapNeed) slapBufSize <<= 1;
+        slapMask = slapBufSize - 1;
+        slapStorage.assign (slapBufSize * 2, 0.0f);
+        slapClearCursor = slapStorage.size();
 
-        slapBufL.assign (bufSize, 0.0f);
-        slapBufR.assign (bufSize, 0.0f);
-        throwBufL.assign (bufSize, 0.0f);
-        throwBufR.assign (bufSize, 0.0f);
+        // Throw max ~850 ms (690 ms + extraPreDelay) -> 65536 muestras @ 48 kHz (512 KB estereo)
+        const size_t throwNeed = std::max<size_t> (512, static_cast<size_t> (sr * 1.05) + 32);
+        throwBufSize = 1;
+        while (throwBufSize < throwNeed) throwBufSize <<= 1;
+        throwMask = throwBufSize - 1;
+        throwStorage.assign (throwBufSize * 2, 0.0f);
+        throwClearCursor = throwStorage.size();
 
         slapHp.prepare (sr);
         slapLp.prepare (sr);
         throwHp.prepare (sr);
         throwLp.prepare (sr);
 
-        smoothCoeff = 1.0f - std::exp (-1.0f / (0.025f * fs));
+        smoothCoeff  = 1.0f - std::exp (-1.0f / (0.025f * fs));
         duckAtkCoeff = 1.0f - std::exp (-1.0f / (0.004f * fs));
         duckRelCoeff = 1.0f - std::exp (-1.0f / (0.140f * fs));
         lfoInc = juce::MathConstants<float>::twoPi * 0.42f / fs;
@@ -41,20 +54,11 @@ public:
 
     void reset()
     {
-        std::fill (slapBufL.begin(), slapBufL.end(), 0.0f);
-        std::fill (slapBufR.begin(), slapBufR.end(), 0.0f);
-        std::fill (throwBufL.begin(), throwBufL.end(), 0.0f);
-        std::fill (throwBufR.begin(), throwBufR.end(), 0.0f);
-        writePos = 0;
-
-        slapHp.reset();
-        slapLp.reset();
-        throwHp.reset();
-        throwLp.reset();
-
-        duckEnv = 0.0f;
-        lfoPhase = 0.0f;
-        smInitialized = false;
+        std::fill (slapStorage.begin(), slapStorage.end(), 0.0f);
+        std::fill (throwStorage.begin(), throwStorage.end(), 0.0f);
+        slapClearCursor  = slapStorage.size();
+        throwClearCursor = throwStorage.size();
+        resetScalarStates();
     }
 
     void updateTone (int toneIdx)
@@ -65,50 +69,52 @@ public:
 
         if (t == 0) // Tape / Warm
         {
-            slapHp.setHighPass (220.0f, 0.7071f);
-            slapLp.setLowPass  (3900.0f, 0.75f);
+            slapHp.setHighPass  (220.0f, 0.7071f);
+            slapLp.setLowPass   (3900.0f, 0.75f);
             throwHp.setHighPass (260.0f, 0.7071f);
             throwLp.setLowPass  (3200.0f, 0.78f);
         }
         else if (t == 1) // PA Horn (Rock Live)
         {
-            slapHp.setHighPass (360.0f, 0.72f);
-            slapLp.setLowPass  (5600.0f, 0.75f);
+            slapHp.setHighPass  (360.0f, 0.72f);
+            slapLp.setLowPass   (5600.0f, 0.75f);
             throwHp.setHighPass (420.0f, 0.72f);
             throwLp.setLowPass  (4600.0f, 0.78f);
         }
         else // Bright Air (Arena)
         {
-            slapHp.setHighPass (180.0f, 0.7071f);
-            slapLp.setLowPass  (8800.0f, 0.7071f);
+            slapHp.setHighPass  (180.0f, 0.7071f);
+            slapLp.setLowPass   (8800.0f, 0.7071f);
             throwHp.setHighPass (240.0f, 0.7071f);
             throwLp.setLowPass  (7400.0f, 0.72f);
         }
     }
 
-    // Procesamiento paralelo: lee señal limpia de feedBuffer y suma solo el wet en outputBuffer
+    // Procesamiento paralelo: lee senal limpia de feedBuffer y suma solo el wet en outputBuffer
     // modeIdx: 0 = Vocal Slap, 1 = Arena Throw, 2 = Slap + Throw
-    // slapMs: 45..160 ms, fxMix: 0..1, feedback: 0..0.72, duckAmt: 0..1
     void processParallel (const juce::AudioBuffer<float>& feedBuffer,
                           juce::AudioBuffer<float>& outputBuffer,
                           bool enabled, int modeIdx, int toneIdx,
                           float slapMs, float fxMix,
                           float feedback = 0.34f, float duckAmt = 0.55f,
-                          float extraPreDelayMs = 0.0f)
+                          float extraPreDelayMs = 0.0f) noexcept
     {
         if (! enabled || fxMix <= 0.001f || feedBuffer.getNumChannels() < 2 || outputBuffer.getNumChannels() < 2)
         {
             if (wasEnabled)
             {
-                reset();
+                resetScalarStates();
+                slapClearCursor  = 0;
+                throwClearCursor = 0;
                 wasEnabled = false;
             }
+            stepProgressiveClear (2048);
             return;
         }
 
         if (! wasEnabled)
         {
-            reset();
+            ensureCleared();
             wasEnabled = true;
         }
 
@@ -116,14 +122,15 @@ public:
 
         const float fs = static_cast<float> (sr);
         const float extraMs = std::max (0.0f, extraPreDelayMs);
-        const float targetSlapL = std::clamp ((slapMs + extraMs) * 0.001f * fs, 16.0f, static_cast<float> (bufSize - 64));
-        const float targetSlapR = std::clamp ((slapMs + 11.5f + extraMs) * 0.001f * fs, 16.0f, static_cast<float> (bufSize - 64));
+        const float maxSlapSamps  = static_cast<float> (slapBufSize - 32);
+        const float maxThrowSamps = static_cast<float> (throwBufSize - 32);
 
-        // Throw delay relacionado musicalmente al slap en todo el rango (45..160 ms)
-        const float throwMsL = std::clamp (slapMs * 3.2f,  135.0f, 620.0f) + extraMs;
-        const float throwMsR = std::clamp (slapMs * 3.65f, 155.0f, 690.0f) + extraMs;
-        const float targetThrowL = std::clamp (throwMsL * 0.001f * fs, 32.0f, static_cast<float> (bufSize - 64));
-        const float targetThrowR = std::clamp (throwMsR * 0.001f * fs, 32.0f, static_cast<float> (bufSize - 64));
+        const float targetSlapL  = std::clamp ((slapMs + extraMs) * 0.001f * fs, 16.0f, maxSlapSamps);
+        const float targetSlapR  = std::clamp ((slapMs + 11.5f + extraMs) * 0.001f * fs, 16.0f, maxSlapSamps);
+        const float throwMsL     = std::clamp (slapMs * 3.2f,  135.0f, 620.0f) + extraMs;
+        const float throwMsR     = std::clamp (slapMs * 3.65f, 155.0f, 690.0f) + extraMs;
+        const float targetThrowL = std::clamp (throwMsL * 0.001f * fs, 32.0f, maxThrowSamps);
+        const float targetThrowR = std::clamp (throwMsR * 0.001f * fs, 32.0f, maxThrowSamps);
 
         const float targetMix = std::clamp (fxMix, 0.0f, 1.0f);
         const float fb = std::clamp (feedback, 0.0f, 0.72f);
@@ -131,10 +138,22 @@ public:
 
         if (! smInitialized)
         {
-            smSlapL = targetSlapL;   smSlapR = targetSlapR;
+            smSlapL  = targetSlapL;  smSlapR  = targetSlapR;
             smThrowL = targetThrowL; smThrowR = targetThrowR;
-            smMix = targetMix;
+            smMix    = targetMix;
             smInitialized = true;
+        }
+
+        const bool needsSmooth = (std::abs (targetSlapL  - smSlapL)  > 0.05f)
+                              || (std::abs (targetSlapR  - smSlapR)  > 0.05f)
+                              || (std::abs (targetThrowL - smThrowL) > 0.05f)
+                              || (std::abs (targetThrowR - smThrowR) > 0.05f)
+                              || (std::abs (targetMix    - smMix)    > 1.0e-4f);
+        if (! needsSmooth)
+        {
+            smSlapL  = targetSlapL;  smSlapR  = targetSlapR;
+            smThrowL = targetThrowL; smThrowR = targetThrowR;
+            smMix    = targetMix;
         }
 
         const int numSamples = std::min (feedBuffer.getNumSamples(), outputBuffer.getNumSamples());
@@ -144,72 +163,149 @@ public:
         auto* outR = outputBuffer.getWritePointer (1);
         constexpr float twoPi = juce::MathConstants<float>::twoPi;
 
+        const bool doSlap  = (modeIdx != 1);
+        const bool doThrow = (modeIdx != 0);
         const float slapWeight  = (modeIdx == 0) ? 1.00f : ((modeIdx == 1) ? 0.0f  : 0.78f);
         const float throwWeight = (modeIdx == 0) ? 0.0f  : ((modeIdx == 1) ? 0.92f : 0.72f);
+        const float duckScale   = duckAmt * 6.5f;
+
+        float* sBufL = slapStorage.data();
+        float* sBufR = sBufL + slapBufSize;
+        float* tBufL = throwStorage.data();
+        float* tBufR = tBufL + throwBufSize;
+
+        size_t wpSlap  = slapWritePos;
+        size_t wpThrow = throwWritePos;
+        const size_t lSlapMask  = slapMask;
+        const size_t lThrowMask = throwMask;
+        float lLfo  = lfoPhase;
+        float lDuck = duckEnv;
+        const float lLfoInc = lfoInc;
+        const float lDAtk = duckAtkCoeff, lDRel = duckRelCoeff;
 
         for (int i = 0; i < numSamples; ++i)
         {
-            smSlapL  += smoothCoeff * (targetSlapL  - smSlapL);
-            smSlapR  += smoothCoeff * (targetSlapR  - smSlapR);
-            smThrowL += smoothCoeff * (targetThrowL - smThrowL);
-            smThrowR += smoothCoeff * (targetThrowR - smThrowR);
-            smMix    += smoothCoeff * (targetMix    - smMix);
+            if (needsSmooth)
+            {
+                smSlapL  += smoothCoeff * (targetSlapL  - smSlapL);
+                smSlapR  += smoothCoeff * (targetSlapR  - smSlapR);
+                smThrowL += smoothCoeff * (targetThrowL - smThrowL);
+                smThrowR += smoothCoeff * (targetThrowR - smThrowR);
+                smMix    += smoothCoeff * (targetMix    - smMix);
+            }
 
-            lfoPhase += lfoInc;
-            if (lfoPhase >= twoPi) lfoPhase -= twoPi;
-            const float mod = AnalogDspFast::fastSin (lfoPhase) * modDepthSamps;
+            lLfo += lLfoInc;
+            if (lLfo >= twoPi) lLfo -= twoPi;
+            const float mod = AnalogDspFast::fastSin (lLfo) * modDepthSamps;
 
             const float inL = feedL[i];
             const float inR = feedR[i];
             const float monoIn = 0.5f * (inL + inR);
 
-            // Detector de envolvente para Auto-Ducking (limpia la voz y abre los finales de frase)
-            const float absIn = std::abs (monoIn);
-            duckEnv += ((absIn > duckEnv) ? duckAtkCoeff : duckRelCoeff) * (absIn - duckEnv);
-            const float duckGain = 1.0f / (1.0f + duckEnv * duckAmt * 6.5f);
+            float fxL = 0.0f, fxR = 0.0f;
 
-            // 1. Slapback estéreo (rebote frontal de PA / muro trasero)
-            const float rawSlapL = readFrac (slapBufL, smSlapL + mod);
-            const float rawSlapR = readFrac (slapBufR, smSlapR - mod);
-            const float filtSlapL = slapLp.processSample (0, slapHp.processSample (0, rawSlapL));
-            const float filtSlapR = slapLp.processSample (1, slapHp.processSample (1, rawSlapR));
+            if (doSlap)
+            {
+                const float rawSlapL = readRingFrac (sBufL, wpSlap, lSlapMask, slapBufSize, smSlapL + mod);
+                const float rawSlapR = readRingFrac (sBufR, wpSlap, lSlapMask, slapBufSize, smSlapR - mod);
+                const float filtSlapL = slapLp.processSample (0, slapHp.processSample (0, rawSlapL));
+                const float filtSlapR = slapLp.processSample (1, slapHp.processSample (1, rawSlapR));
 
-            slapBufL[writePos] = AnalogDspFast::fastTanh ((inL + filtSlapR * 0.14f) * 1.05f) * 0.95f;
-            slapBufR[writePos] = AnalogDspFast::fastTanh ((inR + filtSlapL * 0.14f) * 1.05f) * 0.95f;
+                sBufL[wpSlap] = AnalogDspFast::fastTanh ((inL + filtSlapR * 0.14f) * 1.05f) * 0.95f;
+                sBufR[wpSlap] = AnalogDspFast::fastTanh ((inR + filtSlapL * 0.14f) * 1.05f) * 0.95f;
+                wpSlap = (wpSlap + 1) & lSlapMask;
 
-            // 2. Arena Throw Delay (ping-pong suave con saturación de cinta/PA)
-            const float rawThrowL = readFrac (throwBufL, smThrowL - mod * 1.2f);
-            const float rawThrowR = readFrac (throwBufR, smThrowR + mod * 1.2f);
-            const float filtThrowL = throwLp.processSample (0, throwHp.processSample (0, rawThrowL));
-            const float filtThrowR = throwLp.processSample (1, throwHp.processSample (1, rawThrowR));
+                fxL += filtSlapL * slapWeight;
+                fxR += filtSlapR * slapWeight;
+            }
 
-            throwBufL[writePos] = AnalogDspFast::fastTanh ((monoIn * 0.85f + filtThrowR * fb) * 1.04f) * 0.96f;
-            throwBufR[writePos] = AnalogDspFast::fastTanh ((monoIn * 0.85f + filtThrowL * fb) * 1.04f) * 0.96f;
+            if (doThrow)
+            {
+                const float absIn = std::abs (monoIn);
+                lDuck += ((absIn > lDuck) ? lDAtk : lDRel) * (absIn - lDuck);
+                const float duckGain = 1.0f / (1.0f + lDuck * duckScale);
 
-            writePos = (writePos + 1) & mask;
+                const float rawThrowL = readRingFrac (tBufL, wpThrow, lThrowMask, throwBufSize, smThrowL - mod * 1.2f);
+                const float rawThrowR = readRingFrac (tBufR, wpThrow, lThrowMask, throwBufSize, smThrowR + mod * 1.2f);
+                const float filtThrowL = throwLp.processSample (0, throwHp.processSample (0, rawThrowL));
+                const float filtThrowR = throwLp.processSample (1, throwHp.processSample (1, rawThrowR));
 
-            const float fxL = (filtSlapL * slapWeight) + (filtThrowL * throwWeight * duckGain);
-            const float fxR = (filtSlapR * slapWeight) + (filtThrowR * throwWeight * duckGain);
+                tBufL[wpThrow] = AnalogDspFast::fastTanh ((monoIn * 0.85f + filtThrowR * fb) * 1.04f) * 0.96f;
+                tBufR[wpThrow] = AnalogDspFast::fastTanh ((monoIn * 0.85f + filtThrowL * fb) * 1.04f) * 0.96f;
+                wpThrow = (wpThrow + 1) & lThrowMask;
 
-            outL[i] += fxL * smMix * 0.65f;
-            outR[i] += fxR * smMix * 0.65f;
+                const float tw = throwWeight * duckGain;
+                fxL += filtThrowL * tw;
+                fxR += filtThrowR * tw;
+            }
+
+            const float outScale = smMix * 0.65f;
+            outL[i] += fxL * outScale;
+            outR[i] += fxR * outScale;
         }
+
+        slapWritePos  = wpSlap;
+        throwWritePos = wpThrow;
+        lfoPhase      = lLfo;
+        duckEnv       = lDuck;
     }
 
 private:
-    inline float readFrac (const std::vector<float>& buf, float delaySamples) const noexcept
+    void resetScalarStates() noexcept
     {
-        const float d = std::clamp (delaySamples, 1.0f, static_cast<float> (bufSize - 4));
-        const auto dInt = static_cast<size_t> (d);
-        const float frac = d - static_cast<float> (dInt);
-        const size_t idx0 = (writePos - dInt) & mask;
-        const size_t idx1 = (idx0 - 1) & mask;
-        return buf[idx0] * (1.0f - frac) + buf[idx1] * frac;
+        slapWritePos = throwWritePos = 0;
+        slapHp.reset();  slapLp.reset();
+        throwHp.reset(); throwLp.reset();
+        duckEnv = 0.0f;
+        lfoPhase = 0.0f;
+        smInitialized = false;
+    }
+
+    void stepProgressiveClear (size_t budget) noexcept
+    {
+        if (slapClearCursor < slapStorage.size())
+        {
+            const size_t n = std::min (budget, slapStorage.size() - slapClearCursor);
+            std::memset (slapStorage.data() + slapClearCursor, 0, n * sizeof (float));
+            slapClearCursor += n;
+            return;
+        }
+        if (throwClearCursor < throwStorage.size())
+        {
+            const size_t n = std::min (budget, throwStorage.size() - throwClearCursor);
+            std::memset (throwStorage.data() + throwClearCursor, 0, n * sizeof (float));
+            throwClearCursor += n;
+        }
+    }
+
+    void ensureCleared() noexcept
+    {
+        if (slapClearCursor < slapStorage.size())
+        {
+            std::memset (slapStorage.data() + slapClearCursor, 0, (slapStorage.size() - slapClearCursor) * sizeof (float));
+            slapClearCursor = slapStorage.size();
+        }
+        if (throwClearCursor < throwStorage.size())
+        {
+            std::memset (throwStorage.data() + throwClearCursor, 0, (throwStorage.size() - throwClearCursor) * sizeof (float));
+            throwClearCursor = throwStorage.size();
+        }
+    }
+
+    static inline float readRingFrac (const float* buf, size_t wp, size_t lMask, size_t lSize, float d) noexcept
+    {
+        const float dc = std::clamp (d, 1.0f, static_cast<float> (lSize - 4));
+        const auto dInt = static_cast<size_t> (dc);
+        const float frac = dc - static_cast<float> (dInt);
+        const size_t idx0 = (wp - dInt) & lMask;
+        const size_t idx1 = (idx0 - 1) & lMask;
+        return buf[idx0] + frac * (buf[idx1] - buf[idx0]);
     }
 
     double sr = 44100.0;
-    size_t bufSize = 65536, mask = 65535, writePos = 0;
-    std::vector<float> slapBufL, slapBufR, throwBufL, throwBufR;
+    size_t slapBufSize = 16384, slapMask = 16383, slapWritePos = 0, slapClearCursor = 0;
+    size_t throwBufSize = 65536, throwMask = 65535, throwWritePos = 0, throwClearCursor = 0;
+    std::vector<float> slapStorage, throwStorage;
 
     StereoBiquad slapHp, slapLp, throwHp, throwLp;
 
