@@ -134,7 +134,8 @@ namespace
 }
 
 //==============================================================================
-// SharedLiveAssets (Decodifica, reescala y limpia Chroma Key UNA sola vez)
+// SharedLiveAssets (1 copia en RAM para todas las instancias abiertas:
+// assets, perillas titanio 2x, caratulas VU 2x, chasis 2x y salas 2x)
 //==============================================================================
 SharedLiveAssets::SharedLiveAssets()
 {
@@ -213,8 +214,319 @@ SharedLiveAssets::SharedLiveAssets()
 #endif
 }
 
+const juce::Image& SharedLiveAssets::getOrCreateKnobCapCache (int diameterPx)
+{
+    const int d = std::clamp (diameterPx, 16, 160);
+    auto it = knobCapCache.find (d);
+    if (it != knobCapCache.end())
+        return it->second;
+
+    constexpr int scale = 2;
+    const int pad = 6 * scale;
+    const int imgSize = d * scale + pad * 2;
+    juce::Image img (juce::Image::ARGB, imgSize, imgSize, true);
+
+    const float cx = static_cast<float> (imgSize) * 0.5f;
+    const float cy = static_cast<float> (imgSize) * 0.5f;
+    const float R  = static_cast<float> (d * scale) * 0.5f;
+    const float capR = R * 0.70f;
+
+    {
+        juce::Graphics g (img);
+        for (int s = 3; s >= 1; --s)
+        {
+            const float spread = static_cast<float> (s) * 2.2f;
+            const float alpha  = 0.19f * static_cast<float> (4 - s);
+            g.setColour (juce::Colours::black.withAlpha (alpha));
+            g.fillEllipse (cx - R + 1.2f, cy - R + 3.4f * scale + spread * 0.35f,
+                           R * 2.0f + spread * 0.25f, R * 2.0f + spread * 0.25f);
+        }
+
+        // Falda exterior en aluminio anodizado oscuro de touring
+        juce::ColourGradient skirt (juce::Colour (0xff3c4450), cx - R * 0.55f, cy - R * 0.55f,
+                                    juce::Colour (0xff0e1117), cx + R * 0.65f, cy + R * 0.65f, true);
+        g.setGradientFill (skirt);
+        g.fillEllipse (cx - R, cy - R, R * 2.0f, R * 2.0f);
+
+        g.setColour (juce::Colour (0xff6e7c8f).withAlpha (0.66f));
+        g.drawEllipse (cx - R + 1.0f, cy - R + 1.0f, R * 2.0f - 2.0f, R * 2.0f - 2.0f, 1.5f);
+    }
+
+    // Tapa central de titanio torneado con reflejo anisotropico conico real + micro-surcos
+    {
+        juce::Image::BitmapData bm (img, juce::Image::BitmapData::readWrite);
+        const int x0 = std::max (0, static_cast<int> (std::floor (cx - capR - 2.0f)));
+        const int x1 = std::min (imgSize - 1, static_cast<int> (std::ceil  (cx + capR + 2.0f)));
+        const int y0 = std::max (0, static_cast<int> (std::floor (cy - capR - 2.0f)));
+        const int y1 = std::min (imgSize - 1, static_cast<int> (std::ceil  (cy + capR + 2.0f)));
+
+        for (int py = y0; py <= y1; ++py)
+        {
+            const float dy = static_cast<float> (py) - cy;
+            for (int px = x0; px <= x1; ++px)
+            {
+                const float dx = static_cast<float> (px) - cx;
+                const float dist = std::hypot (dx, dy);
+                if (dist > capR + 1.0f) continue;
+
+                const float ang = std::atan2 (dy, dx);
+                const float c2 = std::cos (2.0f * (ang + 0.68f));
+                const float c1 = std::cos (ang + 2.35f);
+                const float rNorm = std::clamp (dist / capR, 0.0f, 1.0f);
+                const float rings = 0.030f * std::sin (dist * 1.48f);
+
+                float lum = 0.50f + 0.26f * c2 + 0.10f * c1 + rings;
+                if (rNorm > 0.88f)
+                    lum += (rNorm - 0.88f) * 1.25f * (0.4f + 0.6f * std::max (0.0f, c1));
+
+                lum = std::clamp (lum, 0.16f, 0.92f);
+
+                const auto rCol = static_cast<juce::uint8> (std::clamp (static_cast<int> (std::round (lum * 176.0f)), 0, 255));
+                const auto gCol = static_cast<juce::uint8> (std::clamp (static_cast<int> (std::round (lum * 198.0f)), 0, 255));
+                const auto bCol = static_cast<juce::uint8> (std::clamp (static_cast<int> (std::round (lum * 224.0f)), 0, 255));
+
+                if (dist <= capR - 0.6f)
+                {
+                    bm.setPixelColour (px, py, juce::Colour::fromRGBA (rCol, gCol, bCol, 255));
+                }
+                else
+                {
+                    const float edgeAlpha = std::clamp (capR + 0.6f - dist, 0.0f, 1.0f);
+                    const auto existing = bm.getPixelColour (px, py);
+                    bm.setPixelColour (px, py, existing.interpolatedWith (juce::Colour::fromRGBA (rCol, gCol, bCol, 255), edgeAlpha));
+                }
+            }
+        }
+    }
+
+    {
+        juce::Graphics g (img);
+        g.setColour (juce::Colour (0xffb8c7d9).withAlpha (0.72f));
+        g.drawEllipse (cx - capR, cy - capR, capR * 2.0f, capR * 2.0f, 1.5f);
+    }
+
+    auto res = knobCapCache.emplace (d, std::move (img));
+    return res.first->second;
+}
+
+const juce::Image& SharedLiveAssets::getOrCreateVuFaceplate (int width, int height, bool showGR)
+{
+    const int w = std::max (16, width);
+    const int h = std::max (16, height);
+
+    juce::Image& target = showGR ? vuFaceGr : vuFaceOut;
+    int& cachedW = showGR ? vuGrW : vuOutW;
+    int& cachedH = showGR ? vuGrH : vuOutH;
+
+    if (target.isValid() && cachedW == w && cachedH == h)
+        return target;
+
+    constexpr int retinaScale = 2;
+    target = juce::Image (juce::Image::RGB, w * retinaScale, h * retinaScale, true);
+    juce::Graphics g (target);
+    g.addTransform (juce::AffineTransform::scale (static_cast<float> (retinaScale)));
+
+    g.fillAll (juce::Colour (0xff0e1217));
+
+    auto r = juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (w), static_cast<float> (h)).reduced (1.0f);
+    g.setColour (juce::Colour (0xff0e1217));
+    g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (juce::Colour (0xff58687d));
+    g.drawRoundedRectangle (r, 5.0f, 1.5f);
+
+    auto glass = r.reduced (3.5f);
+    juce::ColourGradient lamp (juce::Colour (0xffd8ecff), glass.getCentreX(), glass.getBottom(),
+                               juce::Colour (0xff7da0c4), glass.getCentreX(), glass.getY(), true);
+    g.setGradientFill (lamp);
+    g.fillRoundedRectangle (glass, 3.0f);
+
+    const float pivotX = glass.getCentreX();
+    const float pivotY = glass.getBottom() + 14.0f;
+    const float rad = glass.getHeight() + 5.0f;
+
+    juce::Path scaleArc;
+    scaleArc.addCentredArc (pivotX, pivotY, rad * 0.86f, rad * 0.86f, 0.0f, -0.75f, 0.75f, true);
+    g.setColour (juce::Colour (0xff141d26));
+    g.strokePath (scaleArc, juce::PathStrokeType (1.4f));
+
+    juce::Path redArc;
+    redArc.addCentredArc (pivotX, pivotY, rad * 0.86f, rad * 0.86f, 0.0f, 0.35f, 0.75f, true);
+    g.setColour (juce::Colour (0xffc92a2a));
+    g.strokePath (redArc, juce::PathStrokeType (2.4f));
+
+    g.setColour (juce::Colour (0xff141d26));
+    g.setFont (juce::Font (juce::FontOptions (9.2f).withStyle ("Bold")));
+    g.drawText (showGR ? "GR  dB" : "VU  OUT", glass.reduced (6.0f, 2.0f), juce::Justification::bottomLeft);
+    g.drawText ("-20    -10    -5    0   +3", glass.reduced (8.0f, 3.0f), juce::Justification::centredTop);
+
+    cachedW = w;
+    cachedH = h;
+    return target;
+}
+
+const juce::Image& SharedLiveAssets::getOrCreateEditorBg (int width, int height, bool stageExpanded)
+{
+    const int w = std::max (1, width);
+    const int h = std::max (1, height);
+
+    juce::Image& target = stageExpanded ? bgExpanded : bgNormal;
+    int& cachedW = stageExpanded ? bgExpW : bgNormW;
+    int& cachedH = stageExpanded ? bgExpH : bgNormH;
+
+    if (target.isValid() && cachedW == w && cachedH == h)
+        return target;
+
+    constexpr int retinaScale = 2;
+    target = juce::Image (juce::Image::RGB, w * retinaScale, h * retinaScale, true);
+    juce::Graphics g (target);
+    g.addTransform (juce::AffineTransform::scale (static_cast<float> (retinaScale)));
+    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+
+    juce::Rectangle<int> bounds (0, 0, w, h);
+
+    if (chassisImage.isValid())
+    {
+        g.drawImage (chassisImage, bounds.toFloat(), juce::RectanglePlacement::fillDestination);
+        g.setColour (juce::Colour (0xff0c1016).withAlpha (0.24f));
+        g.fillRect (bounds);
+        bounds.removeFromLeft (18);
+        bounds.removeFromRight (18);
+    }
+    else
+    {
+        juce::ColourGradient bg (juce::Colour (0xff232a34), 0.0f, 0.0f,
+                                 juce::Colour (0xff10141a), 0.0f, static_cast<float> (h), false);
+        g.setGradientFill (bg);
+        g.fillRect (bounds);
+
+        auto drawSteelRail = [&] (juce::Rectangle<int> r)
+        {
+            juce::ColourGradient steel (juce::Colour (0xff2b333e), static_cast<float> (r.getX()), 0.0f,
+                                        juce::Colour (0xff11151b), static_cast<float> (r.getRight()), 0.0f, false);
+            g.setGradientFill (steel);
+            g.fillRect (r);
+            g.setColour (juce::Colour (0xff5c6c80).withAlpha (0.35f));
+            g.drawVerticalLine (r.getX() + 1, 0.0f, static_cast<float> (h));
+            g.drawVerticalLine (r.getRight() - 2, 0.0f, static_cast<float> (h));
+        };
+        drawSteelRail (bounds.removeFromLeft (18));
+        drawSteelRail (bounds.removeFromRight (18));
+    }
+
+    auto header = bounds.removeFromTop (68);
+    g.setColour (juce::Colour (0xff0d1117).withAlpha (0.90f));
+    g.fillRect (header);
+    g.setColour (juce::Colour (0xff5cb8ed).withAlpha (0.55f));
+    g.drawHorizontalLine (header.getBottom() - 1, static_cast<float> (header.getX()), static_cast<float> (header.getRight()));
+
+    if (neonTitleImg.isValid())
+    {
+        const juce::Rectangle<float> neonRect (static_cast<float> (header.getX()) + 12.0f,
+                                               static_cast<float> (header.getY()) + 4.0f,
+                                               348.0f, 42.0f);
+        g.drawImage (neonTitleImg, neonRect,
+                     juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid | juce::RectanglePlacement::onlyReduceInSize);
+
+        g.setColour (juce::Colour (0xff64c2f5));
+        g.setFont (juce::Font (juce::FontOptions (9.0f).withStyle ("Bold")));
+        g.drawText ("FOH LIVE VENUES  |  3D 4-MIC STAGE  |  PARALLEL CONCERT FX",
+                    juce::Rectangle<int> (header.getX() + 14, header.getY() + 49, 358, 14),
+                    juce::Justification::centredLeft);
+    }
+    else
+    {
+        g.setColour (juce::Colour (0xfff0f6fc));
+        g.setFont (juce::Font (juce::FontOptions (21.0f).withStyle ("Bold")));
+        g.drawText ("SHANGRI-LIVE STUDIO", header.reduced (14, 8).removeFromTop (26), juce::Justification::centredLeft);
+
+        g.setColour (juce::Colour (0xff64c2f5));
+        g.setFont (juce::Font (juce::FontOptions (9.6f).withStyle ("Bold")));
+        g.drawText ("FOH LIVE VENUES  |  3D 4-MIC STAGE  |  PARALLEL CONCERT FX",
+                    header.reduced (14, 0).withTrimmedTop (38), juce::Justification::centredLeft);
+    }
+
+    auto presetBar = bounds.removeFromTop (32);
+    g.setColour (juce::Colour (0xff12171f).withAlpha (0.90f));
+    g.fillRect (presetBar);
+    g.setColour (juce::Colour (0xff3a4657).withAlpha (0.75f));
+    g.drawHorizontalLine (presetBar.getBottom() - 1, static_cast<float> (presetBar.getX()), static_cast<float> (presetBar.getRight()));
+
+    auto drawPanel = [&] (juce::Rectangle<int> r, const juce::String& title)
+    {
+        g.setColour (juce::Colour (0xff131820).withAlpha (0.80f));
+        g.fillRoundedRectangle (r.toFloat(), 6.0f);
+        g.setColour (juce::Colour (0xff4e5e73).withAlpha (0.85f));
+        g.drawRoundedRectangle (r.toFloat(), 6.0f, 1.15f);
+
+        g.setColour (juce::Colour (0xff7e8fa3));
+        g.fillEllipse (static_cast<float> (r.getX() + 6), static_cast<float> (r.getY() + 6), 5.5f, 5.5f);
+        g.fillEllipse (static_cast<float> (r.getRight() - 12), static_cast<float> (r.getY() + 6), 5.5f, 5.5f);
+
+        g.setColour (juce::Colour (0xff7fd4ff));
+        g.setFont (juce::Font (juce::FontOptions (10.2f).withStyle ("Bold")));
+        g.drawText (title, r.reduced (18, 5).removeFromTop (16), juce::Justification::centredLeft);
+    };
+
+    if (stageExpanded)
+    {
+        drawPanel ({ 24, 108, 1212, 668 }, "LIVE VENUE 3D STAGE  (EXPANDED VIEW)");
+    }
+    else
+    {
+        drawPanel ({ 24,   108, 256, 450 }, "LIVE CONCERT FX & VENUE");
+        drawPanel ({ 292,  108, 656, 450 }, "LIVE VENUE 3D STAGE");
+        drawPanel ({ 960,  108, 276, 450 }, "ECHO CHAMBERS & IR");
+        drawPanel ({ 24,   568, 576, 208 }, "FOH CONSOLE EQ");
+        drawPanel ({ 612,  568, 476, 208 }, "OUTBOARD & PARALLEL COMP");
+        drawPanel ({ 1100, 568, 136, 208 }, "MASTER");
+
+        g.setColour (juce::Colour (0xff465466).withAlpha (0.55f));
+        g.drawHorizontalLine (286, 36.0f, 268.0f);
+        g.drawHorizontalLine (394, 36.0f, 268.0f);
+        g.drawVerticalLine (916, 598.0f, 766.0f);
+    }
+
+    cachedW = w;
+    cachedH = h;
+    return target;
+}
+
+const juce::Image& SharedLiveAssets::getOrCreateStageRoomBg (int roomIdx, int width, int height)
+{
+    const size_t idx = static_cast<size_t> (std::clamp (roomIdx, 0, 2));
+    const int w = std::max (1, width);
+    const int h = std::max (1, height);
+
+    if (stageRoomCache[idx].isValid() && stageRoomW[idx] == w && stageRoomH[idx] == h)
+        return stageRoomCache[idx];
+
+    juce::Image activeRoom;
+    if (idx == 2)      activeRoom = stadiumImg.isValid() ? stadiumImg : venueImg;
+    else if (idx == 1) activeRoom = concertImg.isValid() ? concertImg : venueImg;
+    else               activeRoom = venueImg.isValid()   ? venueImg   : concertImg;
+
+    if (activeRoom.isValid())
+    {
+        constexpr int retinaScale = 2;
+        stageRoomCache[idx] = juce::Image (juce::Image::RGB, w * retinaScale, h * retinaScale, false);
+        juce::Graphics bgG (stageRoomCache[idx]);
+        bgG.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        bgG.drawImage (activeRoom,
+                       juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (w * retinaScale), static_cast<float> (h * retinaScale)),
+                       juce::RectanglePlacement::fillDestination);
+    }
+    else
+    {
+        stageRoomCache[idx] = {};
+    }
+
+    stageRoomW[idx] = w;
+    stageRoomH[idx] = h;
+    return stageRoomCache[idx];
+}
+
 //==============================================================================
-// TouringMetalLookAndFeel (Aluminio Cepillado + Titanio + Acentos Cyan/Plata)
+// TouringMetalLookAndFeel (Perillas compartidas en RAM via SharedLiveAssets)
 //==============================================================================
 TouringMetalLookAndFeel::TouringMetalLookAndFeel()
 {
@@ -254,31 +566,24 @@ void TouringMetalLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y,
         g.fillEllipse (tx - dotR, ty - dotR, dotR * 2.0f, dotR * 2.0f);
     }
 
-    g.setColour (juce::Colours::black.withAlpha (0.76f));
-    g.fillEllipse (cx - radius + 1.5f, cy - radius + 3.8f, radius * 2.0f, radius * 2.0f);
-
-    juce::ColourGradient skirt (juce::Colour (0xff3b424d), cx - radius * 0.55f, cy - radius * 0.55f,
-                                juce::Colour (0xff101318), cx + radius * 0.65f, cy + radius * 0.65f, true);
-    g.setGradientFill (skirt);
-    g.fillEllipse (cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
-
-    g.setColour (juce::Colour (0xff6e7c8f).withAlpha (0.65f));
-    g.drawEllipse (cx - radius + 0.5f, cy - radius + 0.5f, radius * 2.0f - 1.0f, radius * 2.0f - 1.0f, 1.0f);
-
-    const float capR = radius * 0.68f;
-    juce::ColourGradient cap (juce::Colour (0xff8c99ab), cx - capR * 0.45f, cy - capR * 0.50f,
-                              juce::Colour (0xff262c34), cx + capR * 0.55f, cy + capR * 0.55f, true);
-    g.setGradientFill (cap);
-    g.fillEllipse (cx - capR, cy - capR, capR * 2.0f, capR * 2.0f);
-
-    g.setColour (juce::Colour (0xffb8c7d9).withAlpha (0.72f));
-    g.drawEllipse (cx - capR, cy - capR, capR * 2.0f, capR * 2.0f, 1.05f);
+    const int diamInt = std::max (16, static_cast<int> (std::round (radius * 2.0f)));
+    const auto& capImg = assets->getOrCreateKnobCapCache (diamInt);
+    const float drawSize = static_cast<float> (diamInt) + 12.0f;
+    g.drawImage (capImg,
+                 juce::Rectangle<float> (cx - drawSize * 0.5f, cy - drawSize * 0.5f, drawSize, drawSize),
+                 juce::RectanglePlacement::stretchToFit);
 
     juce::Path pointer;
-    pointer.addRoundedRectangle (-1.5f, -radius * 0.88f, 3.0f, radius * 0.52f, 1.4f);
+    pointer.addRoundedRectangle (-1.5f, -radius * 0.86f, 3.0f, radius * 0.48f, 1.3f);
     pointer.applyTransform (juce::AffineTransform::rotation (angle).translated (cx, cy));
-    g.setColour (juce::Colour (0xfff2f8ff));
+    g.setColour (juce::Colour (0xff0e131a));
     g.fillPath (pointer);
+
+    juce::Path tip;
+    tip.addRoundedRectangle (-0.75f, -radius * 0.82f, 1.5f, radius * 0.28f, 0.7f);
+    tip.applyTransform (juce::AffineTransform::rotation (angle).translated (cx, cy));
+    g.setColour (juce::Colour (0xfff2f8ff));
+    g.fillPath (tip);
 }
 
 void TouringMetalLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height, bool,
@@ -343,77 +648,83 @@ void TouringMetalLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleB
 }
 
 //==============================================================================
-// AnalogVuMeter (Iluminación FOH fría/plata)
+// AnalogVuMeter (Caratula FOH 2x cacheada + pausa automatica si esta oculto)
 //==============================================================================
-AnalogVuMeter::AnalogVuMeter (ShangriLiveStudioProcessor& proc) : processor (proc) { startTimerHz (30); }
+AnalogVuMeter::AnalogVuMeter (ShangriLiveStudioProcessor& proc) : processor (proc)
+{
+    setOpaque (true);
+    startTimerHz (24);
+}
 
 void AnalogVuMeter::timerCallback()
 {
+    if (! isShowing())
+        return;
+
     float target = 0.0f;
     if (showGR)
         target = 1.0f - (std::clamp (processor.getCompGrDb(), 0.0f, 20.0f) / 20.0f);
     else
         target = juce::jmap (std::clamp (processor.getOutputVuDb(), -36.0f, 3.0f), -36.0f, 3.0f, 0.0f, 1.0f);
 
-    const float next = smoothedNeedle * 0.72f + target * 0.28f;
+    const float next = smoothedNeedle * 0.70f + target * 0.30f;
     smoothedNeedle = (std::abs (next - target) < 0.0005f) ? target : next;
 
-    if (std::abs (smoothedNeedle - lastPaintedNeedle) > 0.0012f)
+    if (std::abs (smoothedNeedle - lastPaintedNeedle) > 0.0014f)
     {
         lastPaintedNeedle = smoothedNeedle;
-        repaint();
+        repaint (getLocalBounds().reduced (4));
     }
 }
 
 void AnalogVuMeter::paint (juce::Graphics& g)
 {
-    auto r = getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (juce::Colour (0xff0e1217));
-    g.fillRoundedRectangle (r, 5.0f);
-    g.setColour (juce::Colour (0xff58687d));
-    g.drawRoundedRectangle (r, 5.0f, 1.5f);
+    const auto& face = assets->getOrCreateVuFaceplate (getWidth(), getHeight(), showGR);
+    g.drawImage (face, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
 
-    auto glass = r.reduced (3.5f);
-    juce::ColourGradient lamp (juce::Colour (0xffd8ecff), glass.getCentreX(), glass.getBottom(),
-                               juce::Colour (0xff7da0c4), glass.getCentreX(), glass.getY(), true);
-    g.setGradientFill (lamp);
-    g.fillRoundedRectangle (glass, 3.0f);
-
+    auto glass = getLocalBounds().toFloat().reduced (4.5f);
     const float pivotX = glass.getCentreX();
     const float pivotY = glass.getBottom() + 14.0f;
     const float rad = glass.getHeight() + 5.0f;
-
-    juce::Path scaleArc;
-    scaleArc.addCentredArc (pivotX, pivotY, rad * 0.86f, rad * 0.86f, 0.0f, -0.75f, 0.75f, true);
-    g.setColour (juce::Colour (0xff141d26));
-    g.strokePath (scaleArc, juce::PathStrokeType (1.4f));
-
-    juce::Path redArc;
-    redArc.addCentredArc (pivotX, pivotY, rad * 0.86f, rad * 0.86f, 0.0f, 0.35f, 0.75f, true);
-    g.setColour (juce::Colour (0xffc92a2a));
-    g.strokePath (redArc, juce::PathStrokeType (2.4f));
-
-    g.setColour (juce::Colour (0xff141d26));
-    g.setFont (juce::Font (juce::FontOptions (9.2f).withStyle ("Bold")));
-    g.drawText (showGR ? "GR  dB" : "VU  OUT", glass.reduced (6.0f, 2.0f), juce::Justification::bottomLeft);
-    g.drawText ("-20    -10    -5    0   +3", glass.reduced (8.0f, 3.0f), juce::Justification::centredTop);
-
     const float needleAngle = juce::jmap (smoothedNeedle, 0.0f, 1.0f, -0.75f, 0.75f);
-    juce::Path needle;
-    needle.startNewSubPath (pivotX, pivotY);
-    needle.lineTo (pivotX + std::sin (needleAngle) * (rad * 0.92f),
-                   pivotY - std::cos (needleAngle) * (rad * 0.92f));
+
+    g.saveState();
+    g.reduceClipRegion (glass.toNearestInt());
     g.setColour (juce::Colour (0xff10161c));
-    g.strokePath (needle, juce::PathStrokeType (1.8f));
+    g.drawLine (pivotX, pivotY,
+                pivotX + std::sin (needleAngle) * (rad * 0.92f),
+                pivotY - std::cos (needleAngle) * (rad * 0.92f),
+                1.8f);
+    g.restoreState();
 }
 
 //==============================================================================
-// Live4MicStagePad (Repintado inteligente + Fondo de sala Retina 2x cacheado)
+// Live4MicStagePad (Opaco + Punteros cacheados + 15 Hz + pausa isShowing())
 //==============================================================================
 Live4MicStagePad::Live4MicStagePad (ShangriLiveStudioProcessor& proc)
     : processor (proc), apvts (proc.apvts)
 {
-    startTimerHz (24);
+    setOpaque (true);
+
+    pRoomOn      = apvts.getRawParameterValue ("roomOn");
+    pPhaseAlign  = apvts.getRawParameterValue ("phaseAlign");
+    pMainStereo  = apvts.getRawParameterValue ("mainStereo");
+    pMode        = apvts.getRawParameterValue ("mode");
+    pRoom        = apvts.getRawParameterValue ("room");
+    pWalls       = apvts.getRawParameterValue ("walls");
+    pSource      = apvts.getRawParameterValue ("source");
+    pMonitorType = apvts.getRawParameterValue ("monitorType");
+    pPairSpread  = apvts.getRawParameterValue ("pairSpread");
+
+    for (size_t i = 0; i < 4; ++i)
+    {
+        const juce::String pfx = "mic" + juce::String (static_cast<int> (i) + 1);
+        pMicX[i]    = apvts.getRawParameterValue (pfx + "X");
+        pMicY[i]    = apvts.getRawParameterValue (pfx + "Y");
+        pMicGain[i] = apvts.getRawParameterValue (pfx + "Gain");
+    }
+
+    startTimerHz (15);
 }
 
 Live4MicStagePad::~Live4MicStagePad()
@@ -466,28 +777,31 @@ void Live4MicStagePad::endDragGesture()
 Live4MicStagePad::VisualSnapshot Live4MicStagePad::captureSnapshot() const
 {
     VisualSnapshot s;
-    s.roomOn     = apvts.getRawParameterValue ("roomOn")->load() >= 0.5f;
-    s.phaseSafe  = apvts.getRawParameterValue ("phaseAlign")->load() >= 0.5f;
-    s.mainStereo = apvts.getRawParameterValue ("mainStereo")->load() >= 0.5f;
-    s.modeIdx    = static_cast<int> (apvts.getRawParameterValue ("mode")->load());
-    s.roomIdx    = static_cast<int> (apvts.getRawParameterValue ("room")->load());
-    s.wallsLive  = static_cast<int> (apvts.getRawParameterValue ("walls")->load());
-    s.sourceIdx  = static_cast<int> (apvts.getRawParameterValue ("source")->load());
-    s.monitorIdx = static_cast<int> (apvts.getRawParameterValue ("monitorType")->load());
-    s.soloIdx    = processor.getSoloStand();
-    s.pairSpread = apvts.getRawParameterValue ("pairSpread")->load();
+    s.roomOn     = loadP (pRoomOn) >= 0.5f;
+    s.phaseSafe  = loadP (pPhaseAlign) >= 0.5f;
+    s.mainStereo = loadP (pMainStereo) >= 0.5f;
+    s.modeIdx    = static_cast<int> (loadP (pMode));
+    s.roomIdx    = static_cast<int> (loadP (pRoom));
+    s.wallsLive  = static_cast<int> (loadP (pWalls));
+    s.sourceIdx  = static_cast<int> (loadP (pSource));
+    s.monitorIdx = static_cast<int> (loadP (pMonitorType));
+    s.soloMask   = processor.getSoloMask();
+    s.pairSpread = loadP (pPairSpread);
 
-    s.x = { apvts.getRawParameterValue ("mic1X")->load(), apvts.getRawParameterValue ("mic2X")->load(),
-            apvts.getRawParameterValue ("mic3X")->load(), apvts.getRawParameterValue ("mic4X")->load() };
-    s.y = { apvts.getRawParameterValue ("mic1Y")->load(), apvts.getRawParameterValue ("mic2Y")->load(),
-            apvts.getRawParameterValue ("mic3Y")->load(), apvts.getRawParameterValue ("mic4Y")->load() };
-    s.g = { apvts.getRawParameterValue ("mic1Gain")->load(), apvts.getRawParameterValue ("mic2Gain")->load(),
-            apvts.getRawParameterValue ("mic3Gain")->load(), apvts.getRawParameterValue ("mic4Gain")->load() };
+    for (size_t i = 0; i < 4; ++i)
+    {
+        s.x[i] = loadP (pMicX[i]);
+        s.y[i] = loadP (pMicY[i]);
+        s.g[i] = loadP (pMicGain[i]);
+    }
     return s;
 }
 
 void Live4MicStagePad::timerCallback()
 {
+    if (! isShowing())
+        return;
+
     const auto cur = captureSnapshot();
     if (cur.modeIdx == 0 && selectedStand == 0)
         setSelectedStand (1);
@@ -502,7 +816,7 @@ void Live4MicStagePad::timerCallback()
 
 void Live4MicStagePad::setSelectedStand (int idx)
 {
-    const int modeIdx = static_cast<int> (apvts.getRawParameterValue ("mode")->load());
+    const int modeIdx = static_cast<int> (loadP (pMode));
     int clamped = std::clamp (idx, 0, 3);
     if (modeIdx == 0 && clamped == 0)
         clamped = 1;
@@ -528,10 +842,10 @@ void Live4MicStagePad::centerStand (int idx)
 
 juce::Point<float> Live4MicStagePad::getStandBasePos (int idx, juce::Rectangle<float> area) const
 {
-    const juce::String pfx = "mic" + juce::String (idx + 1);
-    const float mx = apvts.getRawParameterValue (pfx + "X")->load();
-    const float my = apvts.getRawParameterValue (pfx + "Y")->load();
-    const int roomIdx = std::clamp (static_cast<int> (apvts.getRawParameterValue ("room")->load()), 0, 2);
+    const auto i = static_cast<size_t> (std::clamp (idx, 0, 3));
+    const float mx = loadP (pMicX[i]);
+    const float my = loadP (pMicY[i]);
+    const int roomIdx = std::clamp (static_cast<int> (loadP (pRoom)), 0, 2);
     const auto geom = getVenueGeometry (roomIdx);
 
     const float yTop  = area.getY() + area.getHeight() * geom.yTopRatio;
@@ -544,8 +858,8 @@ juce::Point<float> Live4MicStagePad::getStandBasePos (int idx, juce::Rectangle<f
 
 float Live4MicStagePad::getStandScale (int idx) const
 {
-    const float my = apvts.getRawParameterValue ("mic" + juce::String (idx + 1) + "Y")->load();
-    const int roomIdx = std::clamp (static_cast<int> (apvts.getRawParameterValue ("room")->load()), 0, 2);
+    const float my = loadP (pMicY[static_cast<size_t> (std::clamp (idx, 0, 3))]);
+    const int roomIdx = std::clamp (static_cast<int> (loadP (pRoom)), 0, 2);
     const auto geom = getVenueGeometry (roomIdx);
     return juce::jmap (my, 0.0f, 1.0f, geom.minScale, geom.maxScale);
 }
@@ -571,15 +885,16 @@ juce::Rectangle<float> Live4MicStagePad::getStandTagRect (int idx, juce::Rectang
 
 int Live4MicStagePad::findTargetStand (juce::Point<float> pt, juce::Rectangle<float> area, float& outMinDist, bool preferSelected) const
 {
-    const int modeIdx = static_cast<int> (apvts.getRawParameterValue ("mode")->load());
-    const int rawSoloIdx = processor.getSoloStand();
-    const int effectiveSolo = (modeIdx == 0 && rawSoloIdx == 0) ? -1 : rawSoloIdx;
+    const int modeIdx = static_cast<int> (loadP (pMode));
+    std::uint8_t effectiveMask = processor.getSoloMask();
+    if (modeIdx == 0) effectiveMask &= static_cast<std::uint8_t> (~0x01u);
+    const bool anySolo = (effectiveMask != 0);
 
     auto isStandVisible = [&] (int i)
     {
         if (modeIdx == 0 && i == 0) return false;
-        if (effectiveSolo >= 0 && effectiveSolo != i) return false;
-        return apvts.getRawParameterValue ("mic" + juce::String (i + 1) + "Gain")->load() > 0.005f;
+        if (anySolo && (((effectiveMask >> i) & 0x01u) == 0)) return false;
+        return loadP (pMicGain[static_cast<size_t> (i)]) > 0.005f;
     };
 
     for (int i = 3; i >= 0; --i)
@@ -730,16 +1045,18 @@ void Live4MicStagePad::drawTipsOverlay (juce::Graphics& g, juce::Rectangle<float
 
 void Live4MicStagePad::paint (juce::Graphics& g)
 {
+    g.fillAll (juce::Colour (0xff12161e));
+
     auto area = getLocalBounds().toFloat().reduced (2.0f);
-    const bool roomIsOn   = apvts.getRawParameterValue ("roomOn")->load() >= 0.5f;
-    const int modeIdx     = static_cast<int> (apvts.getRawParameterValue ("mode")->load());
-    const int roomIdx     = std::clamp (static_cast<int> (apvts.getRawParameterValue ("room")->load()), 0, 2);
-    const int wallsLive   = static_cast<int> (apvts.getRawParameterValue ("walls")->load());
-    const int sourceIdx   = static_cast<int> (apvts.getRawParameterValue ("source")->load());
-    const int monitorIdx  = static_cast<int> (apvts.getRawParameterValue ("monitorType")->load());
-    const bool phaseOk    = apvts.getRawParameterValue ("phaseAlign")->load() >= 0.5f;
-    const bool mainStereo = apvts.getRawParameterValue ("mainStereo")->load() >= 0.5f;
-    const float pairW     = apvts.getRawParameterValue ("pairSpread")->load();
+    const bool roomIsOn   = loadP (pRoomOn) >= 0.5f;
+    const int modeIdx     = static_cast<int> (loadP (pMode));
+    const int roomIdx     = std::clamp (static_cast<int> (loadP (pRoom)), 0, 2);
+    const int wallsLive   = static_cast<int> (loadP (pWalls));
+    const int sourceIdx   = static_cast<int> (loadP (pSource));
+    const int monitorIdx  = static_cast<int> (loadP (pMonitorType));
+    const bool phaseOk    = loadP (pPhaseAlign) >= 0.5f;
+    const bool mainStereo = loadP (pMainStereo) >= 0.5f;
+    const float pairW     = loadP (pPairSpread);
 
     juce::Path clip;
     clip.addRoundedRectangle (area, 6.0f);
@@ -748,37 +1065,11 @@ void Live4MicStagePad::paint (juce::Graphics& g)
 
     const int targetW = std::max (1, static_cast<int> (std::round (area.getWidth())));
     const int targetH = std::max (1, static_cast<int> (std::round (area.getHeight())));
+    const auto& roomBgImg = assets->getOrCreateStageRoomBg (roomIdx, targetW, targetH);
 
-    if (! cachedRoomBg.isValid() || cachedRoomIdx != roomIdx || cachedBgW != targetW || cachedBgH != targetH)
+    if (roomBgImg.isValid())
     {
-        juce::Image activeRoom;
-        if (roomIdx == 2)      activeRoom = assets->stadiumImg.isValid() ? assets->stadiumImg : assets->venueImg;
-        else if (roomIdx == 1) activeRoom = assets->concertImg.isValid() ? assets->concertImg : assets->venueImg;
-        else                   activeRoom = assets->venueImg.isValid()   ? assets->venueImg   : assets->concertImg;
-
-        if (activeRoom.isValid())
-        {
-            constexpr int retinaScale = 2;
-            cachedRoomBg = juce::Image (juce::Image::RGB, targetW * retinaScale, targetH * retinaScale, false);
-            juce::Graphics bgG (cachedRoomBg);
-            bgG.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
-            bgG.drawImage (activeRoom,
-                           juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (targetW * retinaScale), static_cast<float> (targetH * retinaScale)),
-                           juce::RectanglePlacement::fillDestination);
-        }
-        else
-        {
-            cachedRoomBg = {};
-        }
-
-        cachedRoomIdx = roomIdx;
-        cachedBgW     = targetW;
-        cachedBgH     = targetH;
-    }
-
-    if (cachedRoomBg.isValid())
-    {
-        g.drawImage (cachedRoomBg, area, juce::RectanglePlacement::stretchToFit);
+        g.drawImage (roomBgImg, area, juce::RectanglePlacement::stretchToFit);
         const float dimAlpha = ! roomIsOn ? 0.72f : (wallsLive ? 0.10f : 0.30f);
         g.setColour (juce::Colour (0xff0b0e14).withAlpha (dimAlpha));
         g.fillRect (area);
@@ -796,7 +1087,6 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     const bool isConcert = (roomIdx == 1);
     const bool isStadium = (roomIdx == 2);
 
-    // Altura y escala afinadas con las capturas reales de las 3 salas
     float floorRatio = 0.625f;
     if (isStadium)      floorRatio = isCabinetSource ? 0.554f : 0.558f;
     else if (isConcert) floorRatio = isCabinetSource ? 0.646f : 0.652f;
@@ -804,7 +1094,7 @@ void Live4MicStagePad::paint (juce::Graphics& g)
 
     const float srcFloorY = area.getY() + area.getHeight() * floorRatio;
     float roomScale = isStadium ? 0.36f : (isConcert ? 0.60f : 0.68f);
-    if (isConcert && sourceIdx == 1) // Drums ligeramente más proporcionado en Concert Hall
+    if (isConcert && sourceIdx == 1)
         roomScale *= 0.88f;
 
     const size_t sIdx = static_cast<size_t> (std::clamp (sourceIdx, 0, 6));
@@ -812,7 +1102,6 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     if (srcImg.isValid())
     {
         static constexpr std::array<float, 7> srcHeightRatios { 0.33f, 0.36f, 0.37f, 0.31f, 0.19f, 0.24f, 0.30f };
-        // Ajuste de apoyo inferior: Ensemble (idx 2) y Guitar Cab Stereo (idx 5) pisan firme sin flotar
         static constexpr std::array<float, 7> srcBottomMargin { 0.04f, 0.05f, 0.10f, 0.05f, 0.15f, 0.27f, 0.06f };
 
         const float drawH  = area.getHeight() * srcHeightRatios[sIdx] * roomScale;
@@ -854,9 +1143,7 @@ void Live4MicStagePad::paint (juce::Graphics& g)
 
     if (linkShotguns && roomIsOn)
     {
-        const float g3 = apvts.getRawParameterValue ("mic3Gain")->load();
-        const float g4 = apvts.getRawParameterValue ("mic4Gain")->load();
-        if (g3 > 0.005f && g4 > 0.005f)
+        if (loadP (pMicGain[2]) > 0.005f && loadP (pMicGain[3]) > 0.005f)
         {
             const auto p3 = getStandBasePos (2, area);
             const auto p4 = getStandBasePos (3, area);
@@ -869,9 +1156,7 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     std::array<int, 4> order { 0, 1, 2, 3 };
     std::sort (order.begin(), order.end(), [this] (int a, int b)
     {
-        const float ya = apvts.getRawParameterValue ("mic" + juce::String (a + 1) + "Y")->load();
-        const float yb = apvts.getRawParameterValue ("mic" + juce::String (b + 1) + "Y")->load();
-        return ya < yb;
+        return loadP (pMicY[static_cast<size_t> (a)]) < loadP (pMicY[static_cast<size_t> (b)]);
     });
 
     static const std::array<juce::String, 4> baseNames { "STAGE CLOSE", "FOH PAIR", "SHOTGUN L", "SHOTGUN R" };
@@ -883,13 +1168,15 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     };
 
     const float roomD = (roomIdx == 0) ? 24.0f : ((roomIdx == 1) ? 34.0f : 65.0f);
-    const int rawSoloIdx = processor.getSoloStand();
-    const int effectiveSolo = (modeIdx == 0 && rawSoloIdx == 0) ? -1 : rawSoloIdx;
+    std::uint8_t effectiveMask = processor.getSoloMask();
+    if (modeIdx == 0) effectiveMask &= static_cast<std::uint8_t> (~0x01u);
+    const bool anySolo = (effectiveMask != 0);
 
     for (int idx : order)
     {
-        const float gain = apvts.getRawParameterValue ("mic" + juce::String (idx + 1) + "Gain")->load();
-        const bool mutedBySolo   = (effectiveSolo >= 0 && effectiveSolo != idx);
+        const auto uIdx  = static_cast<size_t> (idx);
+        const float gain = loadP (pMicGain[uIdx]);
+        const bool mutedBySolo   = anySolo && (((effectiveMask >> idx) & 0x01u) == 0);
         const bool mutedByReverb = (modeIdx == 0 && idx == 0);
 
         if (gain <= 0.005f || mutedBySolo || mutedByReverb)
@@ -899,10 +1186,10 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         const float sc    = getStandScale (idx);
         const float vh    = getStandVisualHeight (idx, sc);
 
-        const float my    = apvts.getRawParameterValue ("mic" + juce::String (idx + 1) + "Y")->load();
+        const float my    = loadP (pMicY[uIdx]);
         const float distM = juce::jmap (my, 0.0f, 1.0f, 0.6f, roomD * 0.72f);
         const float alpha = stageAlpha;
-        const auto col    = cols[static_cast<size_t> (idx)];
+        const auto col    = cols[uIdx];
         const bool active = (idx == selectedStand || idx == hoveredStand) && roomIsOn;
 
         const float haloRx = (active ? 24.0f : 18.0f) * sc;
@@ -916,7 +1203,7 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         g.setColour (col.withAlpha ((active ? 0.95f : 0.58f) * alpha));
         g.drawEllipse (base.x - haloRx, base.y - haloRy, haloRx * 2.0f, haloRy * 2.0f, active ? 1.8f : 1.1f);
 
-        const auto& mImg = assets->micImgs[static_cast<size_t> (idx)];
+        const auto& mImg = assets->micImgs[uIdx];
         float widthStretch = 1.0f;
         if (idx == 1)
             widthStretch = juce::jmap (pairW, 0.0f, 1.5f, 0.88f, 1.12f);
@@ -933,7 +1220,7 @@ void Live4MicStagePad::paint (juce::Graphics& g)
             g.setOpacity (1.0f);
         }
 
-        juce::String tag = juce::String (idx + 1) + ":" + baseNames[static_cast<size_t> (idx)];
+        juce::String tag = juce::String (idx + 1) + ":" + baseNames[uIdx];
         if (idx == 0 && mainStereo) tag += " ST";
         tag += " " + juce::String (distM, 1) + "m";
 
@@ -949,9 +1236,9 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     if (roomIsOn)
     {
         const int hudStand = (modeIdx == 0 && selectedStand == 0) ? 1 : selectedStand;
-        const juce::String selPfx = "mic" + juce::String (hudStand + 1);
-        const float selX = apvts.getRawParameterValue (selPfx + "X")->load();
-        const float selY = apvts.getRawParameterValue (selPfx + "Y")->load();
+        const auto uHud = static_cast<size_t> (hudStand);
+        const float selX = loadP (pMicX[uHud]);
+        const float selY = loadP (pMicY[uHud]);
         const float selDist = juce::jmap (selY, 0.0f, 1.0f, 0.6f, roomD * 0.72f);
 
         juce::String panStr = "CENTER (0.00)";
@@ -961,11 +1248,11 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         juce::Rectangle<float> hud (area.getRight() - 196.0f, area.getBottom() - 42.0f, 188.0f, 35.0f);
         g.setColour (juce::Colour (0xff0e1218).withAlpha (0.88f));
         g.fillRoundedRectangle (hud, 4.0f);
-        g.setColour (cols[static_cast<size_t> (hudStand)].withAlpha (0.85f));
+        g.setColour (cols[uHud].withAlpha (0.85f));
         g.drawRoundedRectangle (hud, 4.0f, 1.0f);
 
         g.setFont (juce::Font (juce::FontOptions (8.5f).withStyle ("Bold")));
-        g.drawText ("SELECTED: " + juce::String (hudStand + 1) + ":" + baseNames[static_cast<size_t> (hudStand)],
+        g.drawText ("SELECTED: " + juce::String (hudStand + 1) + ":" + baseNames[uHud],
                     hud.reduced (7.0f, 3.0f).removeFromTop (14.0f), juce::Justification::centredLeft);
         g.setColour (juce::Colour (0xffdce6f2));
         g.drawText ("DIST: " + juce::String (selDist, 1) + "m  |  PAN: " + panStr,
@@ -1076,7 +1363,7 @@ void Live4MicStagePad::mouseUp (const juce::MouseEvent& e)
 
 void Live4MicStagePad::updateStandFromBasePoint (int idx, juce::Point<float> targetBase, juce::Rectangle<float> area)
 {
-    const int roomIdx = std::clamp (static_cast<int> (apvts.getRawParameterValue ("room")->load()), 0, 2);
+    const int roomIdx = std::clamp (static_cast<int> (loadP (pRoom)), 0, 2);
     const auto geom = getVenueGeometry (roomIdx);
 
     const float yTop = area.getY() + area.getHeight() * geom.yTopRatio;
@@ -1108,8 +1395,11 @@ void Live4MicStagePad::updateStandFromBasePoint (int idx, juce::Point<float> tar
 ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     : AudioProcessorEditor (&p), audioProcessor (p), vuMeter (p), roomPad (p)
 {
+    setOpaque (true);
     setLookAndFeel (&metalLAF);
     setSize (1260, 790);
+
+    pMode = audioProcessor.apvts.getRawParameterValue ("mode");
 
     addAndMakeVisible (vuMeter);
     addAndMakeVisible (roomPad);
@@ -1173,13 +1463,24 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     };
     addAndMakeVisible (expandStageBtn);
 
+    // Solo Multiple + Solo al unisono cuando LINK 3+4 esta activo
     auto setupSolo = [this] (juce::TextButton& b, int idx)
     {
         b.setClickingTogglesState (true);
         b.onClick = [this, idx]
         {
-            const int current = audioProcessor.getSoloStand();
-            audioProcessor.setSoloStand (current == idx ? -1 : idx);
+            std::uint8_t mask = audioProcessor.getSoloMask();
+            if (link34Btn.getToggleState() && (idx == 2 || idx == 3))
+            {
+                const bool bothOn = ((mask & 0x0Cu) == 0x0Cu);
+                if (bothOn) mask = static_cast<std::uint8_t> (mask & ~0x0Cu);
+                else        mask = static_cast<std::uint8_t> (mask | 0x0Cu);
+            }
+            else
+            {
+                mask = static_cast<std::uint8_t> (mask ^ (1u << idx));
+            }
+            audioProcessor.setSoloMask (mask);
             updateSoloButtonsUI();
             roomPad.repaint();
         };
@@ -1397,8 +1698,8 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     outGainAtt    = std::make_unique<SliderAtt> (v, "outputGain", outGainSlider);
 
     updateSoloButtonsUI();
-    updateModeVisuals (static_cast<int> (audioProcessor.apvts.getRawParameterValue ("mode")->load()));
-    startTimerHz (15);
+    updateModeVisuals (pMode != nullptr ? static_cast<int> (pMode->load (std::memory_order_relaxed)) : 1);
+    startTimerHz (12);
 }
 
 ShangriLiveStudioEditor::~ShangriLiveStudioEditor()
@@ -1419,6 +1720,9 @@ void ShangriLiveStudioEditor::endLinkedShotgunGesture()
 
 void ShangriLiveStudioEditor::timerCallback()
 {
+    if (! isShowing())
+        return;
+
     if (sourceBox.isPopupActive())
     {
         sourcePopupWasActive = true;
@@ -1434,7 +1738,7 @@ void ShangriLiveStudioEditor::timerCallback()
     if (hqState != lastHqBtnState)
         updateHqModeButtonText();
 
-    const int modeIdx = static_cast<int> (audioProcessor.apvts.getRawParameterValue ("mode")->load());
+    const int modeIdx = pMode != nullptr ? static_cast<int> (pMode->load (std::memory_order_relaxed)) : 1;
     if (modeIdx != lastModeIdx)
         updateModeVisuals (modeIdx);
 
@@ -1449,7 +1753,7 @@ void ShangriLiveStudioEditor::timerCallback()
 void ShangriLiveStudioEditor::updateHqModeButtonText()
 {
     lastHqBtnState = hqModeBtn.getToggleState();
-    hqModeBtn.setButtonText (lastHqBtnState ? "MIXING 4x HQ" : "TRACKING 0ms");
+    hqModeBtn.setButtonText (lastHqBtnState ? "MIXING 2x HQ" : "TRACKING 0ms");
 }
 
 void ShangriLiveStudioEditor::updateModeVisuals (int modeIdx)
@@ -1470,9 +1774,10 @@ void ShangriLiveStudioEditor::updateModeVisuals (int modeIdx)
 
     if (isReverb)
     {
-        if (audioProcessor.getSoloStand() == 0)
+        const auto m = audioProcessor.getSoloMask();
+        if ((m & 0x01u) != 0)
         {
-            audioProcessor.setSoloStand (-1);
+            audioProcessor.setSoloMask (static_cast<std::uint8_t> (m & ~0x01u));
             updateSoloButtonsUI();
         }
         if (roomPad.getSelectedStand() == 0)
@@ -1482,11 +1787,11 @@ void ShangriLiveStudioEditor::updateModeVisuals (int modeIdx)
 
 void ShangriLiveStudioEditor::updateSoloButtonsUI()
 {
-    const int s = audioProcessor.getSoloStand();
-    solo1Btn.setToggleState (s == 0, juce::dontSendNotification);
-    solo2Btn.setToggleState (s == 1, juce::dontSendNotification);
-    solo3Btn.setToggleState (s == 2, juce::dontSendNotification);
-    solo4Btn.setToggleState (s == 3, juce::dontSendNotification);
+    const auto mask = audioProcessor.getSoloMask();
+    solo1Btn.setToggleState ((mask & 0x01u) != 0, juce::dontSendNotification);
+    solo2Btn.setToggleState ((mask & 0x02u) != 0, juce::dontSendNotification);
+    solo3Btn.setToggleState ((mask & 0x04u) != 0, juce::dontSendNotification);
+    solo4Btn.setToggleState ((mask & 0x08u) != 0, juce::dontSendNotification);
 }
 
 void ShangriLiveStudioEditor::updateSelectedStandButtonsUI (int selIdx)
@@ -1518,7 +1823,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
         setParam ("mic4X", x4); setParam ("mic4Y", y4); setParam ("mic4Gain", g4);
     };
 
-    audioProcessor.setSoloStand (-1);
+    audioProcessor.setSoloMask (0);
     updateSoloButtonsUI();
     setParam ("liveFxOn", 0.0f);
     setParam ("liveFxMode", 2.0f);
@@ -1715,135 +2020,10 @@ void ShangriLiveStudioEditor::setupCombo (juce::ComboBox& box, const juce::Strin
     addAndMakeVisible (label);
 }
 
-void ShangriLiveStudioEditor::rebuildBackgroundCache()
-{
-    const int w = std::max (1, getWidth());
-    const int h = std::max (1, getHeight());
-    constexpr int retinaScale = 2;
-
-    cachedBgImage = juce::Image (juce::Image::RGB, w * retinaScale, h * retinaScale, true);
-    juce::Graphics g (cachedBgImage);
-    g.addTransform (juce::AffineTransform::scale (static_cast<float> (retinaScale)));
-    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
-
-    auto bounds = getLocalBounds();
-
-    if (assets->chassisImage.isValid())
-    {
-        g.drawImage (assets->chassisImage, bounds.toFloat(), juce::RectanglePlacement::fillDestination);
-        g.setColour (juce::Colour (0xff0c1016).withAlpha (0.24f));
-        g.fillRect (bounds);
-        bounds.removeFromLeft (18);
-        bounds.removeFromRight (18);
-    }
-    else
-    {
-        juce::ColourGradient bg (juce::Colour (0xff232a34), 0.0f, 0.0f,
-                                 juce::Colour (0xff10141a), 0.0f, static_cast<float> (h), false);
-        g.setGradientFill (bg);
-        g.fillRect (bounds);
-
-        auto drawSteelRail = [&] (juce::Rectangle<int> r)
-        {
-            juce::ColourGradient steel (juce::Colour (0xff2b333e), static_cast<float> (r.getX()), 0.0f,
-                                        juce::Colour (0xff11151b), static_cast<float> (r.getRight()), 0.0f, false);
-            g.setGradientFill (steel);
-            g.fillRect (r);
-            g.setColour (juce::Colour (0xff5c6c80).withAlpha (0.35f));
-            g.drawVerticalLine (r.getX() + 1, 0.0f, static_cast<float> (h));
-            g.drawVerticalLine (r.getRight() - 2, 0.0f, static_cast<float> (h));
-        };
-        drawSteelRail (bounds.removeFromLeft (18));
-        drawSteelRail (bounds.removeFromRight (18));
-    }
-
-    auto header = bounds.removeFromTop (68);
-    g.setColour (juce::Colour (0xff0d1117).withAlpha (0.90f));
-    g.fillRect (header);
-    g.setColour (juce::Colour (0xff5cb8ed).withAlpha (0.55f));
-    g.drawHorizontalLine (header.getBottom() - 1, static_cast<float> (header.getX()), static_cast<float> (header.getRight()));
-
-    if (assets->neonTitleImg.isValid())
-    {
-        const juce::Rectangle<float> neonRect (static_cast<float> (header.getX()) + 12.0f,
-                                               static_cast<float> (header.getY()) + 4.0f,
-                                               348.0f, 42.0f);
-        g.drawImage (assets->neonTitleImg, neonRect,
-                     juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid | juce::RectanglePlacement::onlyReduceInSize);
-
-        g.setColour (juce::Colour (0xff64c2f5));
-        g.setFont (juce::Font (juce::FontOptions (9.0f).withStyle ("Bold")));
-        g.drawText ("FOH LIVE VENUES  |  3D 4-MIC STAGE  |  PARALLEL CONCERT FX",
-                    juce::Rectangle<int> (header.getX() + 14, header.getY() + 49, 358, 14),
-                    juce::Justification::centredLeft);
-    }
-    else
-    {
-        g.setColour (juce::Colour (0xfff0f6fc));
-        g.setFont (juce::Font (juce::FontOptions (21.0f).withStyle ("Bold")));
-        g.drawText ("SHANGRI-LIVE STUDIO", header.reduced (14, 8).removeFromTop (26), juce::Justification::centredLeft);
-
-        g.setColour (juce::Colour (0xff64c2f5));
-        g.setFont (juce::Font (juce::FontOptions (9.6f).withStyle ("Bold")));
-        g.drawText ("FOH LIVE VENUES  |  3D 4-MIC STAGE  |  PARALLEL CONCERT FX",
-                    header.reduced (14, 0).withTrimmedTop (38), juce::Justification::centredLeft);
-    }
-
-    auto presetBar = bounds.removeFromTop (32);
-    g.setColour (juce::Colour (0xff12171f).withAlpha (0.90f));
-    g.fillRect (presetBar);
-    g.setColour (juce::Colour (0xff3a4657).withAlpha (0.75f));
-    g.drawHorizontalLine (presetBar.getBottom() - 1, static_cast<float> (presetBar.getX()), static_cast<float> (presetBar.getRight()));
-
-    auto drawPanel = [&] (juce::Rectangle<int> r, const juce::String& title)
-    {
-        g.setColour (juce::Colour (0xff131820).withAlpha (0.80f));
-        g.fillRoundedRectangle (r.toFloat(), 6.0f);
-        g.setColour (juce::Colour (0xff4e5e73).withAlpha (0.85f));
-        g.drawRoundedRectangle (r.toFloat(), 6.0f, 1.15f);
-
-        g.setColour (juce::Colour (0xff7e8fa3));
-        g.fillEllipse (static_cast<float> (r.getX() + 6), static_cast<float> (r.getY() + 6), 5.5f, 5.5f);
-        g.fillEllipse (static_cast<float> (r.getRight() - 12), static_cast<float> (r.getY() + 6), 5.5f, 5.5f);
-
-        g.setColour (juce::Colour (0xff7fd4ff));
-        g.setFont (juce::Font (juce::FontOptions (10.2f).withStyle ("Bold")));
-        g.drawText (title, r.reduced (18, 5).removeFromTop (16), juce::Justification::centredLeft);
-    };
-
-    if (stageExpanded)
-    {
-        drawPanel ({ 24, 108, 1212, 668 }, "LIVE VENUE 3D STAGE  (EXPANDED VIEW)");
-    }
-    else
-    {
-        drawPanel ({ 24,   108, 256, 450 }, "LIVE CONCERT FX & VENUE");
-        drawPanel ({ 292,  108, 656, 450 }, "LIVE VENUE 3D STAGE");
-        drawPanel ({ 960,  108, 276, 450 }, "ECHO CHAMBERS & IR");
-        drawPanel ({ 24,   568, 576, 208 }, "FOH CONSOLE EQ");
-        drawPanel ({ 612,  568, 476, 208 }, "OUTBOARD & PARALLEL COMP");
-        drawPanel ({ 1100, 568, 136, 208 }, "MASTER");
-
-        g.setColour (juce::Colour (0xff465466).withAlpha (0.55f));
-        g.drawHorizontalLine (286, 36.0f, 268.0f);
-        g.drawHorizontalLine (394, 36.0f, 268.0f);
-        g.drawVerticalLine (916, 598.0f, 766.0f);
-    }
-
-    cachedBgExpanded = stageExpanded;
-    cachedBgW = w;
-    cachedBgH = h;
-}
-
 void ShangriLiveStudioEditor::paint (juce::Graphics& g)
 {
-    if (! cachedBgImage.isValid() || cachedBgExpanded != stageExpanded
-        || cachedBgW != getWidth() || cachedBgH != getHeight())
-    {
-        rebuildBackgroundCache();
-    }
-
-    g.drawImage (cachedBgImage, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
+    const auto& bgImg = assets->getOrCreateEditorBg (getWidth(), getHeight(), stageExpanded);
+    g.drawImage (bgImg, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
 }
 
 void ShangriLiveStudioEditor::resized()
