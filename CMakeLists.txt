@@ -1,6 +1,5 @@
-
 cmake_minimum_required(VERSION 3.22)
-project(ShangriLiveStudio VERSION 1.0.0)
+project(ShangriLiveStudio VERSION 2.0.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -46,7 +45,7 @@ file(GLOB PLUGIN_ASSETS CONFIGURE_DEPENDS
 
 if(PLUGIN_ASSETS)
     list(LENGTH PLUGIN_ASSETS ASSET_COUNT)
-    message(STATUS "=== INCRUSTANDO ${ASSET_COUNT} ASSETS EN BINARYDATA ===")
+    message(STATUS "=== INCRUSTANDO ${ASSET_COUNT} ASSETS EN BINARYDATA (SHANGRI-LIVE v2.0) ===")
     foreach(asset ${PLUGIN_ASSETS})
         message(STATUS "  -> Asset: ${asset}")
     endforeach()
@@ -64,6 +63,11 @@ target_compile_definitions(ShangriLiveStudio
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_MODAL_LOOPS_PERMITTED=0
+)
+
+target_compile_options(ShangriLiveStudio
+    PRIVATE
+        $<$<CXX_COMPILER_ID:AppleClang,Clang,GNU>:-fno-math-errno -fno-trapping-math -ffp-contract=fast>
 )
 
 target_link_libraries(ShangriLiveStudio
