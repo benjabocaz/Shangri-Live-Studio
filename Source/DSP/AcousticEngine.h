@@ -694,8 +694,6 @@ public:
         farLDecor2.prepare  (sr, 1620.0f);
         farRDecor.prepare   (sr, 890.0f);
         farRDecor2.prepare  (sr, 2240.0f);
-        ensSpreadL.prepare  (sr, 380.0f);
-        ensSpreadR.prepare  (sr, 1120.0f);
 
         mainMicVoice.prepare (sr);
         ambMicVoice.prepare (sr);
@@ -884,7 +882,7 @@ public:
         {
             lowFreq = 125.0f;  midFreq = 1650.0f; midQ = 1.00f; highFreq = 8200.0f;
             targetLowDb  = wLive ?  1.5f :  0.2f;
-            targetMidDb  = wLive ?  1.6f :  0.4f;
+            targetMidDb  = wLive ?  0.5f :  0.0f;
             targetHighDb = wLive ?  1.2f : -1.5f;
             baseRt60     = wLive ? 2.25f : 1.35f;
             damp44       = wLive ? 0.28f : 0.58f;
@@ -897,7 +895,7 @@ public:
         {
             lowFreq = 110.0f;  midFreq = 1150.0f; midQ = 0.88f; highFreq = 9200.0f;
             targetLowDb  = wLive ?  2.2f :  0.8f;
-            targetMidDb  = wLive ?  1.1f : -0.3f;
+            targetMidDb  = wLive ?  0.6f : -0.3f;
             targetHighDb = wLive ?  1.8f : -1.2f;
             baseRt60     = wLive ? 3.15f : 1.85f;
             damp44       = wLive ? 0.22f : 0.50f;
@@ -910,7 +908,7 @@ public:
         {
             lowFreq = 100.0f;  midFreq = 920.0f;  midQ = 0.85f; highFreq = 7400.0f;
             targetLowDb  = wLive ?  2.4f :  1.0f;
-            targetMidDb  = wLive ?  1.5f :  0.4f;
+            targetMidDb  = wLive ?  0.4f :  0.0f;
             targetHighDb = wLive ?  0.8f : -2.2f;
             baseRt60     = wLive ? 4.45f : 2.55f;
             damp44       = wLive ? 0.30f : 0.60f;
@@ -1281,14 +1279,9 @@ public:
                 normBuf[k]   = smSumNorm * outGainSign;
 
                 float srcL = dryL, srcR = dryR;
-                if (srcMode == 0 || srcMode == 4 || srcMode == 6)
+                if ((srcMode == 0 && ! doMainStereo) || srcMode == 4 || srcMode == 6)
                 {
                     srcL = srcR = 0.5f * (dryL + dryR);
-                }
-                else if (srcMode == 2)
-                {
-                    srcL = 0.72f * dryL + 0.28f * ensSpreadL.processSample (dryR);
-                    srcR = 0.72f * dryR + 0.28f * ensSpreadR.processSample (dryL);
                 }
                 else if (srcMode == 3)
                 {
@@ -1782,7 +1775,6 @@ private:
         smSumNorm = 1.0f;
         pairDecorL.reset(); pairDecorL2.reset(); pairDecorR.reset(); pairDecorR2.reset();
         farLDecor.reset(); farLDecor2.reset(); farRDecor.reset(); farRDecor2.reset();
-        ensSpreadL.reset(); ensSpreadR.reset();
         mainMicVoice.reset(); ambMicVoice.reset();
         roomAmbComp.reset();
         roomWetCleaner.reset();
@@ -1928,7 +1920,6 @@ private:
 
     FirstOrderAllPass pairDecorL, pairDecorL2, pairDecorR, pairDecorR2;
     FirstOrderAllPass farLDecor, farLDecor2, farRDecor, farRDecor2;
-    FirstOrderAllPass ensSpreadL, ensSpreadR;
     StereoAllPassDiffuserN<4> roomDiffuser;
     StereoAllPassDiffuserN<2> chamberDiffuser;
     WetDynamicCleaner roomWetCleaner;
