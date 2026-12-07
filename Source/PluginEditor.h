@@ -236,8 +236,9 @@ private:
     AnalogVuMeter vuMeter;
     Live4MicStagePad roomPad;
 
-    // Puntero cacheado en editor (cero busquedas de strings en timerCallback)
+    // Punteros cacheados en editor (cero busquedas de strings en timerCallback/presets)
     std::atomic<float>* pMode = nullptr;
+    std::atomic<float>* pSource = nullptr;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
     bool stageExpanded = false;
