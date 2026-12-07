@@ -1401,7 +1401,8 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     setLookAndFeel (&metalLAF);
     setSize (1260, 790);
 
-    pMode = audioProcessor.apvts.getRawParameterValue ("mode");
+    pMode   = audioProcessor.apvts.getRawParameterValue ("mode");
+    pSource = audioProcessor.apvts.getRawParameterValue ("source");
 
     addAndMakeVisible (vuMeter);
     addAndMakeVisible (roomPad);
@@ -1956,7 +1957,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
         default: break;
     }
 
-    const int finalSrc = static_cast<int> (audioProcessor.apvts.getRawParameterValue ("source")->load());
+    const int finalSrc = pSource != nullptr ? static_cast<int> (pSource->load (std::memory_order_relaxed)) : 0;
     sourceBox.setSelectedItemIndex (finalSrc, juce::dontSendNotification);
 }
 
