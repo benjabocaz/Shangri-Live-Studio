@@ -1316,11 +1316,11 @@ public:
                            int highFreqIdx, float highDb)
     {
         static constexpr std::array<float, 3> lowFreqs  { 60.0f, 110.0f, 220.0f };
-        static constexpr std::array<float, 4> midFreqs  { 700.0f, 1600.0f, 3200.0f, 4800.0f };
+        static constexpr std::array<float, 5> midFreqs  { 350.0f, 700.0f, 1600.0f, 3200.0f, 4800.0f };
         static constexpr std::array<float, 3> highFreqs { 10000.0f, 12000.0f, 16000.0f };
 
         const float fLow  = lowFreqs[static_cast<size_t> (std::clamp (lowFreqIdx, 0, 2))];
-        const float fMid  = midFreqs[static_cast<size_t> (std::clamp (midFreqIdx, 0, 3))];
+        const float fMid  = midFreqs[static_cast<size_t> (std::clamp (midFreqIdx, 0, 4))];
         const float fHigh = highFreqs[static_cast<size_t> (std::clamp (highFreqIdx, 0, 2))];
 
         currentModel = std::clamp (eqModel, 0, 3);
