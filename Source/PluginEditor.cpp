@@ -493,17 +493,19 @@ const juce::Image& SharedLiveAssets::getOrCreateEditorBg (int width, int height,
 
 const juce::Image& SharedLiveAssets::getOrCreateStageRoomBg (int roomIdx, int width, int height)
 {
-    const size_t idx = static_cast<size_t> (std::clamp (roomIdx, 0, 2));
+    const int r = std::clamp (roomIdx, 0, 2);
     const int w = std::max (1, width);
     const int h = std::max (1, height);
+    const size_t sizeSlot = (w > 900) ? 1u : 0u;
+    const size_t idx = static_cast<size_t> (r) * 2u + sizeSlot;
 
     if (stageRoomCache[idx].isValid() && stageRoomW[idx] == w && stageRoomH[idx] == h)
         return stageRoomCache[idx];
 
     juce::Image activeRoom;
-    if (idx == 2)      activeRoom = stadiumImg.isValid() ? stadiumImg : venueImg;
-    else if (idx == 1) activeRoom = concertImg.isValid() ? concertImg : venueImg;
-    else               activeRoom = venueImg.isValid()   ? venueImg   : concertImg;
+    if (r == 2)      activeRoom = stadiumImg.isValid() ? stadiumImg : venueImg;
+    else if (r == 1) activeRoom = concertImg.isValid() ? concertImg : venueImg;
+    else             activeRoom = venueImg.isValid()   ? venueImg   : concertImg;
 
     if (activeRoom.isValid())
     {
@@ -1537,7 +1539,7 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     setupCombo (parRouteBox,   { "All Bus", "Stage Mics", "Chamber" }, parRouteLbl, "PAR ROUTE");
 
     eqLowFreqBox.addItemList  ({ "60 Hz", "110 Hz", "220 Hz" }, 1);
-    eqMidFreqBox.addItemList  ({ "700 Hz", "1.6 kHz", "3.2 kHz", "4.8 kHz" }, 1);
+    eqMidFreqBox.addItemList  ({ "350 Hz", "700 Hz", "1.6 kHz", "3.2 kHz", "4.8 kHz" }, 1);
     eqHighFreqBox.addItemList ({ "10 kHz", "12 kHz", "16 kHz" }, 1);
     addAndMakeVisible (eqLowFreqBox);
     addAndMakeVisible (eqMidFreqBox);
@@ -1852,7 +1854,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
     setParam ("eqOn", 1.0f);
     setParam ("eqHpf", 20.0f);
     setParam ("eqLowFreq", 1.0f);  setParam ("eqLow", 0.0f);
-    setParam ("eqMidFreq", 1.0f);  setParam ("eqMid", 0.0f);
+    setParam ("eqMidFreq", 2.0f);  setParam ("eqMid", 0.0f);
     setParam ("eqHighFreq", 1.0f); setParam ("eqHigh", 0.0f);
     setParam ("compOn", 1.0f);
     setParam ("compMix", 1.0f);
