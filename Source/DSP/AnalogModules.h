@@ -380,6 +380,8 @@ public:
         hp1State = { 0.0f, 0.0f };
     }
 
+    bool isActive() const noexcept { return active; }
+
     void setBypass()
     {
         active = false;
@@ -1279,7 +1281,7 @@ private:
 };
 
 //==============================================================================
-// EQ de Consola Analogica TPT-SVF (v2.0 — Bloques por etapa en registros CPU)
+// EQ de Consola Analogica TPT-SVF (v2.1 — Low/Mid 1x + Highs De-Cramped 2x HQ)
 //==============================================================================
 class ConsoleEqLinearStage
 {
@@ -1289,12 +1291,9 @@ public:
         sr = sampleRate > 0.0 ? sampleRate : 44100.0;
         hpf.prepare (sr);
         charLow.prepare (sr);
-        charHigh.prepare (sr);
         low.prepare (sr);
         pultecDip.prepare (sr);
         mid.prepare (sr);
-        high.prepare (sr);
-        highSoften.prepare (sr);
         reset();
     }
 
@@ -1302,26 +1301,21 @@ public:
     {
         hpf.reset();
         charLow.reset();
-        charHigh.reset();
         low.reset();
         pultecDip.reset();
         mid.reset();
-        high.reset();
-        highSoften.reset();
     }
 
     void updateParameters (int eqModel, float hpfHz,
                            int lowFreqIdx, float lowDb,
                            int midFreqIdx, float midDb,
-                           int highFreqIdx, float highDb)
+                           int /*highFreqIdx*/, float highDb)
     {
         static constexpr std::array<float, 3> lowFreqs  { 60.0f, 110.0f, 220.0f };
         static constexpr std::array<float, 5> midFreqs  { 350.0f, 700.0f, 1600.0f, 3200.0f, 4800.0f };
-        static constexpr std::array<float, 3> highFreqs { 10000.0f, 12000.0f, 16000.0f };
 
-        const float fLow  = lowFreqs[static_cast<size_t> (std::clamp (lowFreqIdx, 0, 2))];
-        const float fMid  = midFreqs[static_cast<size_t> (std::clamp (midFreqIdx, 0, 4))];
-        const float fHigh = highFreqs[static_cast<size_t> (std::clamp (highFreqIdx, 0, 2))];
+        const float fLow = lowFreqs[static_cast<size_t> (std::clamp (lowFreqIdx, 0, 2))];
+        const float fMid = midFreqs[static_cast<size_t> (std::clamp (midFreqIdx, 0, 4))];
 
         currentModel = std::clamp (eqModel, 0, 3);
 
@@ -1336,59 +1330,37 @@ public:
             hpf.setBypass();
 
         pultecDip.setBypass();
-        highSoften.setBypass();
 
         if (currentModel == 0)
         {
-            charLow.setLowShelf  (105.0f,  0.65f, 0.65f);
-            charHigh.setHighShelf(16500.0f,-0.80f, 0.70f);
-
-            low.setLowShelf  (fLow, lowDb, 0.56f);
-            mid.setBell      (fMid, midDb, 0.72f + std::abs (midDb) * 0.025f);
-            high.setHighShelf(fHigh, highDb, 0.58f);
-
+            charLow.setLowShelf (105.0f, 0.65f, 0.65f);
+            low.setLowShelf     (fLow, lowDb, 0.56f);
+            mid.setBell         (fMid, midDb, 0.72f + std::abs (midDb) * 0.025f);
             warmthDrive = std::clamp ((lowBoost * 1.1f + midBoost + highBoost * 0.4f) * 0.018f, 0.0f, 0.32f);
         }
         else if (currentModel == 1)
         {
-            charLow.setLowShelf  (68.0f,   0.55f, 0.60f);
-            charHigh.setBell     (12500.0f, 0.50f, 0.62f);
-
-            low.setLowShelf (fLow * 0.86f, lowDb * 1.15f, 0.52f);
+            charLow.setLowShelf (68.0f, 0.55f, 0.60f);
+            low.setLowShelf     (fLow * 0.86f, lowDb * 1.15f, 0.52f);
             if (lowDb > 0.3f)
                 pultecDip.setBell (fLow * 2.35f, -std::max (0.0f, lowDb) * 0.50f, 1.05f);
-
             mid.setBell (fMid, midDb, 0.54f);
-            high.setBell (fHigh * 0.86f, highDb * 1.08f, 0.62f);
-            if (highDb > 0.5f)
-                highSoften.setHighShelf (17500.0f, -std::max (0.0f, highDb) * 0.25f, 0.70f);
-
             warmthDrive = std::clamp ((lowBoost + highBoost * 0.6f + midBoost * 0.4f) * 0.018f, 0.0f, 0.34f);
         }
         else if (currentModel == 2)
         {
-            charLow.setLowShelf (44.0f,  -0.45f, 0.72f);
-            charHigh.setBell    (2600.0f, 0.55f, 0.85f);
-
-            const float lowQ  = 0.72f + std::abs (lowDb)  * 0.068f;
-            const float midQ  = 0.58f + std::abs (midDb)  * 0.195f;
-            const float highQ = 0.72f + std::abs (highDb) * 0.068f;
-
-            low.setLowShelf  (fLow, lowDb, lowQ);
-            mid.setBell      (fMid, midDb, midQ);
-            high.setHighShelf(fHigh * 0.88f, highDb, highQ);
-
+            charLow.setLowShelf (44.0f, -0.45f, 0.72f);
+            const float lowQ = 0.72f + std::abs (lowDb) * 0.068f;
+            const float midQ = 0.58f + std::abs (midDb) * 0.195f;
+            low.setLowShelf (fLow, lowDb, lowQ);
+            mid.setBell     (fMid, midDb, midQ);
             warmthDrive = std::clamp ((lowBoost + midBoost * 0.9f + highBoost * 0.4f) * 0.016f, 0.0f, 0.28f);
         }
         else
         {
             charLow.setBypass();
-            charHigh.setBypass();
-
-            low.setLowShelf  (fLow, lowDb, 0.92f);
-            mid.setBell      (fMid, midDb, 1.85f);
-            high.setHighShelf(fHigh, highDb, 0.90f);
-
+            low.setLowShelf (fLow, lowDb, 0.92f);
+            mid.setBell     (fMid, midDb, 1.85f);
             warmthDrive = 0.0f;
         }
     }
@@ -1398,21 +1370,90 @@ public:
 
     inline void processStereoBlock (float* L, float* R, int numSamples) noexcept
     {
-        hpf.processStereoBlock        (L, R, numSamples);
-        charLow.processStereoBlock    (L, R, numSamples);
-        charHigh.processStereoBlock   (L, R, numSamples);
-        low.processStereoBlock        (L, R, numSamples);
-        pultecDip.processStereoBlock  (L, R, numSamples);
-        mid.processStereoBlock        (L, R, numSamples);
-        high.processStereoBlock       (L, R, numSamples);
-        highSoften.processStereoBlock (L, R, numSamples);
+        hpf.processStereoBlock       (L, R, numSamples);
+        charLow.processStereoBlock   (L, R, numSamples);
+        low.processStereoBlock       (L, R, numSamples);
+        pultecDip.processStereoBlock (L, R, numSamples);
+        mid.processStereoBlock       (L, R, numSamples);
     }
 
 private:
     double sr = 44100.0;
     int currentModel = 0;
     float warmthDrive = 0.0f;
-    TptSvfStereo hpf, charLow, charHigh, low, pultecDip, mid, high, highSoften;
+    TptSvfStereo hpf, charLow, low, pultecDip, mid;
+};
+
+// Banda aguda de consola (10/12/16 kHz + caracter analogico superior)
+// Corre dentro del bloque 2x HQ para eliminar el cramping cerca de Nyquist (44.1/48 kHz)
+class ConsoleEqHighStage
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 88200.0;
+        charHigh.prepare (sr);
+        high.prepare (sr);
+        highSoften.prepare (sr);
+        reset();
+    }
+
+    void reset()
+    {
+        charHigh.reset();
+        high.reset();
+        highSoften.reset();
+    }
+
+    void updateParameters (int eqModel, int highFreqIdx, float highDb)
+    {
+        static constexpr std::array<float, 3> highFreqs { 10000.0f, 12000.0f, 16000.0f };
+        const float fHigh = highFreqs[static_cast<size_t> (std::clamp (highFreqIdx, 0, 2))];
+        const int model = std::clamp (eqModel, 0, 3);
+
+        highSoften.setBypass();
+
+        if (model == 0)
+        {
+            charHigh.setHighShelf (16500.0f, -0.80f, 0.70f);
+            high.setHighShelf     (fHigh, highDb, 0.58f);
+        }
+        else if (model == 1)
+        {
+            charHigh.setBell (12500.0f, 0.50f, 0.62f);
+            high.setBell     (fHigh * 0.86f, highDb * 1.08f, 0.62f);
+            if (highDb > 0.5f)
+                highSoften.setHighShelf (17500.0f, -std::max (0.0f, highDb) * 0.25f, 0.70f);
+        }
+        else if (model == 2)
+        {
+            charHigh.setBell (2600.0f, 0.55f, 0.85f);
+            const float highQ = 0.72f + std::abs (highDb) * 0.068f;
+            high.setHighShelf (fHigh * 0.88f, highDb, highQ);
+        }
+        else
+        {
+            charHigh.setBypass();
+            high.setHighShelf (fHigh, highDb, 0.90f);
+        }
+
+        anyActive = charHigh.isActive() || high.isActive() || highSoften.isActive();
+    }
+
+    bool isActive() const noexcept { return anyActive; }
+
+    inline void processStereoBlock (float* L, float* R, int numSamples) noexcept
+    {
+        if (! anyActive) return;
+        charHigh.processStereoBlock   (L, R, numSamples);
+        high.processStereoBlock       (L, R, numSamples);
+        highSoften.processStereoBlock (L, R, numSamples);
+    }
+
+private:
+    double sr = 88200.0;
+    bool anyActive = false;
+    TptSvfStereo charHigh, high, highSoften;
 };
 
 //==============================================================================
@@ -1436,7 +1477,14 @@ public:
         optoEmph.setHighShelf (2800.0f, 1.4f);
 
         rmsCoeff = 1.0f - std::exp (-1.0f / (0.012f * fs));
-        airLpCoeff = 1.0f - std::exp (-juce::MathConstants<float>::twoPi * 9500.0f / fs);
+        // Recuperacion de aire por sobre la banda de sibilancia (10.5 kHz) para no exagerar las "S"
+        airLpCoeff = 1.0f - std::exp (-juce::MathConstants<float>::twoPi * 10500.0f / fs);
+
+        // Memoria fisica de fotocelda T4B (LA-2A): carga de fosforo (~380 ms) y descarga lenta (~2.6 s)
+        optoMemAtkCoeff   = 1.0f - std::exp (-1.0f / (0.380f * fs));
+        optoMemRelCoeff   = 1.0f - std::exp (-1.0f / (2.600f * fs));
+        optoRelShortCoeff = std::exp (-1.0f / (0.450f * fs));
+        optoRelLongCoeff  = std::exp (-1.0f / (2.300f * fs));
 
         reset();
     }
@@ -1445,6 +1493,7 @@ public:
     {
         envFast.fill (0.0f);
         envSlow.fill (0.0f);
+        optoMemory.fill (0.0f);
         rmsSq.fill (0.0f);
         fbOut.fill (0.0f);
         airLpState.fill (0.0f);
@@ -1548,9 +1597,10 @@ public:
                     ? std::sqrt (0.5f * (detL * detL + detR * detR) + 1e-12f)
                     : std::max (std::abs (detL), std::abs (detR));
                 grL = grR = computeChannelGr (0, detVal);
-                envFast[1] = envFast[0];
-                envSlow[1] = envSlow[0];
-                rmsSq[1]   = rmsSq[0];
+                envFast[1]    = envFast[0];
+                envSlow[1]    = envSlow[0];
+                optoMemory[1] = optoMemory[0];
+                rmsSq[1]      = rmsSq[0];
             }
             else
             {
@@ -1591,7 +1641,7 @@ public:
                 lAir1 += lAirCoeff * (compR - lAir1);
                 if (avgGr > 0.3f)
                 {
-                    const float airBoost = std::clamp ((avgGr - 0.3f) * 0.024f, 0.0f, 0.22f);
+                    const float airBoost = std::clamp ((avgGr - 0.3f) * 0.017f, 0.0f, 0.16f);
                     compL += (compL - lAir0) * airBoost;
                     compR += (compR - lAir1) * airBoost;
                 }
@@ -1656,12 +1706,32 @@ private:
 
         if (isOpto)
         {
+            if (model == 1)
+            {
+                // LA-2A T4B: carga de fosforo en notas sostenidas (450 ms -> 2.3 s)
+                // con piso firme (0.34) para transiciones vocales parejas sin bombeo
+                const float driveCharge = std::clamp (targetGrDb / 9.0f, 0.0f, 1.0f);
+                const float memCoeff = (driveCharge > optoMemory[c]) ? optoMemAtkCoeff : optoMemRelCoeff;
+                optoMemory[c] += memCoeff * (driveCharge - optoMemory[c]);
+                const float mem = optoMemory[c];
+
+                const float dynRelSlow = optoRelShortCoeff + mem * (optoRelLongCoeff - optoRelShortCoeff);
+
+                if (targetGrDb > envSlow[c])
+                    envSlow[c] = effAtk * envSlow[c] + (1.0f - effAtk) * targetGrDb;
+                else
+                    envSlow[c] = dynRelSlow * envSlow[c] + (1.0f - dynRelSlow) * targetGrDb;
+
+                const float slowWeight = 0.34f + 0.32f * mem;
+                return (1.0f - slowWeight) * envFast[c] + slowWeight * envSlow[c];
+            }
+
             if (targetGrDb > envSlow[c])
                 envSlow[c] = effAtk * envSlow[c] + (1.0f - effAtk) * targetGrDb;
             else
                 envSlow[c] = relSlowCoeff * envSlow[c] + (1.0f - relSlowCoeff) * targetGrDb;
 
-            const float slowWeight = (model == 1) ? 0.50f : ((model == 0) ? 0.28f : 0.34f);
+            const float slowWeight = (model == 0) ? 0.28f : 0.34f;
             return (1.0f - slowWeight) * envFast[c] + slowWeight * envSlow[c];
         }
 
@@ -1674,11 +1744,14 @@ private:
     float kneeDb = 3.0f, makeupDb = 0.0f, makeupLin = 1.0f;
     float atkCoeff = 0.9f, atkSlowCoeff = 0.95f, relFastCoeff = 0.99f, relSlowCoeff = 0.999f;
     float rmsCoeff = 0.001f, airLpCoeff = 0.25f;
+    float optoMemAtkCoeff = 0.00006f, optoMemRelCoeff = 0.000008f;
+    float optoRelShortCoeff = 0.99995f, optoRelLongCoeff = 0.99999f;
     bool isFeedback = false, isOpto = false, isVariMu = false, scFilterOn = false, stereoLinked = true;
     bool allowGrit = true;
 
-    std::array<float, 2> envFast { 0.0f, 0.0f };
-    std::array<float, 2> envSlow { 0.0f, 0.0f };
+    std::array<float, 2> envFast    { 0.0f, 0.0f };
+    std::array<float, 2> envSlow    { 0.0f, 0.0f };
+    std::array<float, 2> optoMemory { 0.0f, 0.0f };
     std::array<float, 2> rmsSq   { 0.0f, 0.0f };
     std::array<float, 2> fbOut   { 0.0f, 0.0f };
     std::array<float, 2> airLpState { 0.0f, 0.0f };
@@ -1710,6 +1783,8 @@ public:
         mainComp1x.prepare     (baseSampleRate);
         parallelComp1x.prepare (baseSampleRate);
 
+        eqHigh2x.prepare   (osRate);
+        eqHigh1x.prepare   (baseSampleRate);
         preamp2x.prepare   (osRate);
         preamp1x.prepare   (baseSampleRate);
         eqWarmth2x.prepare (osRate);
@@ -1729,6 +1804,7 @@ public:
         eqLin1x.reset();
         mainComp1x.reset();
         parallelComp1x.reset();
+        eqHigh2x.reset();   eqHigh1x.reset();
         preamp2x.reset();   preamp1x.reset();
         eqWarmth2x.reset(); eqWarmth1x.reset();
         activeGrDb.store (0.0f);
@@ -1746,7 +1822,9 @@ public:
                    int midFreqIdx, float midDb,
                    int highFreqIdx, float highDb)
     {
-        eqLin1x.updateParameters (eqModel, hpfHz, lowFreqIdx, lowDb, midFreqIdx, midDb, highFreqIdx, highDb);
+        eqLin1x.updateParameters  (eqModel, hpfHz, lowFreqIdx, lowDb, midFreqIdx, midDb, highFreqIdx, highDb);
+        eqHigh2x.updateParameters (eqModel, highFreqIdx, highDb);
+        eqHigh1x.updateParameters (eqModel, highFreqIdx, highDb);
     }
 
     void configureComps (int compType, float thresholdDb, bool useScFilter, bool linkStereo)
@@ -1780,6 +1858,7 @@ public:
         else if (s.hqOversampling != lastHqActive)
         {
             oversampling.reset();
+            eqHigh2x.reset();   eqHigh1x.reset();
             preamp2x.reset();   preamp1x.reset();
             eqWarmth2x.reset(); eqWarmth1x.reset();
             lastHqActive = s.hqOversampling;
@@ -1789,6 +1868,7 @@ public:
         const int  eqModel        = eqLin1x.getModel();
         const float eqWarmthAmt   = s.eqOn ? eqLin1x.getWarmthDrive() : 0.0f;
         const bool eqWarmthActive = (eqWarmthAmt > 0.001f);
+        const bool eqHighActive   = s.eqOn && eqHigh2x.isActive();
         const bool parallelActive = s.parallelOn && (s.parallelAmount > 0.001f);
         const bool compBeforeEq   = (s.routingOrder == 1);
 
@@ -1825,7 +1905,7 @@ public:
 
         auto runNonlinearStage = [&] ()
         {
-            if (! (preampActive || eqWarmthActive))
+            if (! (eqHighActive || preampActive || eqWarmthActive))
             {
                 if (s.hqOversampling && bypassLatencySamples > 0)
                 {
@@ -1863,6 +1943,9 @@ public:
                 auto* uR = upBlock.getChannelPointer (1);
                 const size_t upN = upBlock.getNumSamples();
 
+                // Banda aguda 10/12/16 kHz a 2x HQ (cero cramping analogico) antes de preamp y calor
+                if (eqHighActive)
+                    eqHigh2x.processStereoBlock (uL, uR, static_cast<int> (upN));
                 if (preampActive)
                     preamp2x.processStereoBlock (uL, uR, upN, s.tubeCircuit, s.tubeDrive);
                 if (eqWarmthActive)
@@ -1873,6 +1956,8 @@ public:
             else
             {
                 const auto uN = static_cast<size_t> (n);
+                if (eqHighActive)
+                    eqHigh1x.processStereoBlock (ptrL, ptrR, n);
                 if (preampActive)
                     preamp1x.processStereoBlock (ptrL, ptrR, uN, s.tubeCircuit, s.tubeDrive);
                 if (eqWarmthActive)
@@ -1904,6 +1989,7 @@ private:
     bool wasBypassedHq = false;
 
     ConsoleEqLinearStage eqLin1x;
+    ConsoleEqHighStage eqHigh2x, eqHigh1x;
     VintageCompressor mainComp1x, parallelComp1x;
     AnalogPreampStage preamp2x, preamp1x;
     ConsoleEqWarmthStage eqWarmth2x, eqWarmth1x;
