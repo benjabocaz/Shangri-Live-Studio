@@ -41,10 +41,14 @@ public:
         slapLp.prepare (sr);
         throwHp.prepare (sr);
         throwLp.prepare (sr);
+        sibBp.prepare (sr);
+        sibBp.setBandPass (6800.0f, 1.35f);
 
         smoothCoeff  = 1.0f - std::exp (-1.0f / (0.025f * fs));
         duckAtkCoeff = 1.0f - std::exp (-1.0f / (0.004f * fs));
         duckRelCoeff = 1.0f - std::exp (-1.0f / (0.140f * fs));
+        sibAtkCoeff  = 1.0f - std::exp (-1.0f / (0.0018f * fs));
+        sibRelCoeff  = 1.0f - std::exp (-1.0f / (0.0320f * fs));
         lfoInc = juce::MathConstants<float>::twoPi * 0.42f / fs;
 
         lastToneIdx = -1;
@@ -81,12 +85,12 @@ public:
             throwHp.setHighPass (420.0f, 0.72f);
             throwLp.setLowPass  (4600.0f, 0.78f);
         }
-        else // Bright Air (Arena)
+        else // Bright Air (Arena — suave en sibilancias, abierto en aire)
         {
-            slapHp.setHighPass  (180.0f, 0.7071f);
-            slapLp.setLowPass   (8800.0f, 0.7071f);
-            throwHp.setHighPass (240.0f, 0.7071f);
-            throwLp.setLowPass  (7400.0f, 0.72f);
+            slapHp.setHighPass  (195.0f, 0.7071f);
+            slapLp.setLowPass   (7800.0f, 0.74f);
+            throwHp.setHighPass (260.0f, 0.7071f);
+            throwLp.setLowPass  (6400.0f, 0.76f);
         }
     }
 
@@ -180,8 +184,11 @@ public:
         const size_t lThrowMask = throwMask;
         float lLfo  = lfoPhase;
         float lDuck = duckEnv;
+        float lSib0 = sibEnv[0], lSib1 = sibEnv[1];
+        float lRef  = sibRefEnv;
         const float lLfoInc = lfoInc;
         const float lDAtk = duckAtkCoeff, lDRel = duckRelCoeff;
+        const float lSAtk = sibAtkCoeff,  lSRel = sibRelCoeff;
 
         for (int i = 0; i < numSamples; ++i)
         {
@@ -198,8 +205,26 @@ public:
             if (lLfo >= twoPi) lLfo -= twoPi;
             const float mod = AnalogDspFast::fastSin (lLfo) * modDepthSamps;
 
-            const float inL = feedL[i];
-            const float inR = feedR[i];
+            float inL = feedL[i];
+            float inR = feedR[i];
+
+            // De-esser paralelo suave (~6.8 kHz) en la entrada del Slap/Throw:
+            // evita que las "S" vocales reboten y salpiquen en los delays de estadio
+            const float rawAbs = 0.5f * (std::abs (inL) + std::abs (inR));
+            lRef += ((rawAbs > lRef) ? lSAtk : lSRel) * (rawAbs - lRef);
+            const float sibThresh = 0.003f + lRef * 0.14f;
+            const float invRef    = 1.0f / (lRef + 0.025f);
+
+            const float sBandL = sibBp.processSample (0, inL);
+            const float absSL  = std::abs (sBandL);
+            lSib0 += ((absSL > lSib0) ? lSAtk : lSRel) * (absSL - lSib0);
+            inL -= sBandL * std::clamp (std::max (0.0f, lSib0 - sibThresh) * invRef * 2.20f, 0.0f, 0.52f);
+
+            const float sBandR = sibBp.processSample (1, inR);
+            const float absSR  = std::abs (sBandR);
+            lSib1 += ((absSR > lSib1) ? lSAtk : lSRel) * (absSR - lSib1);
+            inR -= sBandR * std::clamp (std::max (0.0f, lSib1 - sibThresh) * invRef * 2.20f, 0.0f, 0.52f);
+
             const float monoIn = 0.5f * (inL + inR);
 
             float fxL = 0.0f, fxR = 0.0f;
@@ -248,6 +273,9 @@ public:
         throwWritePos = wpThrow;
         lfoPhase      = lLfo;
         duckEnv       = lDuck;
+        sibEnv[0]     = lSib0;
+        sibEnv[1]     = lSib1;
+        sibRefEnv     = lRef;
     }
 
 private:
@@ -256,6 +284,9 @@ private:
         slapWritePos = throwWritePos = 0;
         slapHp.reset();  slapLp.reset();
         throwHp.reset(); throwLp.reset();
+        sibBp.reset();
+        sibEnv.fill (0.0f);
+        sibRefEnv = 0.0f;
         duckEnv = 0.0f;
         lfoPhase = 0.0f;
         smInitialized = false;
@@ -307,11 +338,14 @@ private:
     size_t throwBufSize = 65536, throwMask = 65535, throwWritePos = 0, throwClearCursor = 0;
     std::vector<float> slapStorage, throwStorage;
 
-    StereoBiquad slapHp, slapLp, throwHp, throwLp;
+    StereoBiquad slapHp, slapLp, throwHp, throwLp, sibBp;
 
     float smoothCoeff = 0.001f;
     float duckAtkCoeff = 0.005f, duckRelCoeff = 0.0002f;
+    float sibAtkCoeff = 0.012f, sibRelCoeff = 0.0007f;
     float duckEnv = 0.0f;
+    float sibRefEnv = 0.0f;
+    std::array<float, 2> sibEnv { 0.0f, 0.0f };
     float lfoPhase = 0.0f, lfoInc = 0.0001f;
 
     float smSlapL = 0.0f, smSlapR = 0.0f, smThrowL = 0.0f, smThrowR = 0.0f, smMix = 0.0f;
