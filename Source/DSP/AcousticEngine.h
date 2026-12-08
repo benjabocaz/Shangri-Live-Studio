@@ -843,40 +843,35 @@ public:
 
         if (cfg.sourceIdx != lastPhaseSrcIdx)
         {
+            // v2.2.0: 1:STAGE CLOSE 100% fiel a la consola (sin EQ oculto mainMicVoice); solo fisica real de distancia y sala
+            mainMicVoice.setBypass();
             float pairCut = 125.0f, farCut = 175.0f;
             switch (std::clamp (cfg.sourceIdx, 0, 6))
             {
                 case 0:
                     pairCut = 165.0f; farCut = 230.0f;
-                    // Aire sedoso sobre 11.5 kHz en CLOSE y recorte gentil en sala para controlar las "S"
-                    mainMicVoice.setHighShelf (11500.0f, 0.75f);
-                    ambMicVoice.setHighShelf  (6800.0f, -1.6f);
+                    ambMicVoice.setHighShelf (6800.0f, -1.6f);
                     break;
                 case 1:
                     pairCut = 100.0f; farCut = 140.0f;
-                    mainMicVoice.setPeak      (3400.0f, 1.0f, 0.9f);
-                    ambMicVoice.setHighShelf  (5600.0f, -2.8f);
+                    ambMicVoice.setHighShelf (5600.0f, -2.8f);
                     break;
                 case 2:
                     pairCut = 115.0f; farCut = 155.0f;
-                    mainMicVoice.setHighShelf (11500.0f, 1.2f);
-                    ambMicVoice.setHighShelf  (10500.0f, 1.1f);
+                    ambMicVoice.setBypass();
                     break;
                 case 3:
                     pairCut = 110.0f; farCut = 155.0f;
-                    mainMicVoice.setBypass();
                     ambMicVoice.setBypass();
                     break;
                 case 4:
                 case 5:
                     pairCut = 130.0f; farCut = 180.0f;
-                    mainMicVoice.setPeak      (2500.0f, 1.3f, 1.05f);
-                    ambMicVoice.setHighShelf  (6200.0f, -1.8f);
+                    ambMicVoice.setHighShelf (6200.0f, -1.8f);
                     break;
                 case 6:
                     pairCut = 170.0f; farCut = 230.0f;
-                    mainMicVoice.setLowShelf  (90.0f, 1.2f);
-                    ambMicVoice.setHighShelf  (5200.0f, -2.2f);
+                    ambMicVoice.setHighShelf (5200.0f, -2.2f);
                     break;
             }
             midPhaseHpf.setHighPass   (pairCut, 0.7071f);
