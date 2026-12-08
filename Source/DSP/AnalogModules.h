@@ -954,20 +954,21 @@ public:
             coneNotch1[ch].setBypass(); coneNotch2[ch].setBypass(); coneEdge[ch].setBypass();
         }
 
+        // EQ de gabinete desacoplado de DRIVE (DRIVE solo empuja saturacion y compresion de cono)
         if (sourceIdx == 4)
         {
             active = true;
             const float beamCut = juce::jmap (offAx, 0.0f, 1.0f, 5600.0f, 3450.0f);
-            const float edgeDb  = juce::jmap (offAx, 0.0f, 1.0f, 3.6f, 0.6f) + cabDrive * 1.4f;
+            const float edgeDb  = juce::jmap (offAx, 0.0f, 1.0f, 2.6f, 0.5f);
 
             for (int ch = 0; ch < 2; ++ch)
             {
                 hpf[ch].setHighPass (86.0f, 0.85f);
-                boxRes[ch].setPeak (118.0f, 3.4f, 2.2f);
-                cabBody[ch].setPeak (480.0f, 2.0f + cabDrive * 1.0f, 1.15f);
-                coneNotch1[ch].setPeak (1150.0f, -4.2f, 3.6f);
-                coneNotch2[ch].setPeak (3150.0f, -3.5f, 4.2f);
-                coneEdge[ch].setPeak (2250.0f, edgeDb, 1.75f);
+                boxRes[ch].setPeak (118.0f, 3.0f, 2.1f);
+                cabBody[ch].setPeak (480.0f, 1.8f, 1.15f);
+                coneNotch1[ch].setPeak (1150.0f, -3.8f, 3.5f);
+                coneNotch2[ch].setPeak (3150.0f, -3.0f, 4.0f);
+                coneEdge[ch].setPeak (2250.0f, edgeDb, 1.65f);
                 lpf1[ch].setLowPass (beamCut, 0.82f);
                 lpf2[ch].setLowPass (beamCut * 1.08f, 0.72f);
             }
@@ -980,20 +981,20 @@ public:
             const float beamCutR = juce::jmap (offAx, 0.0f, 1.0f, 5200.0f, 3300.0f);
 
             hpf[0].setHighPass (82.0f, 0.84f);
-            boxRes[0].setPeak (124.0f, 3.2f, 2.1f);
-            cabBody[0].setPeak (540.0f, 1.8f + cabDrive * 1.0f, 1.1f);
-            coneNotch1[0].setPeak (1280.0f, -4.0f, 3.8f);
-            coneNotch2[0].setPeak (3400.0f, -3.2f, 4.4f);
-            coneEdge[0].setPeak (2550.0f, juce::jmap (offAx, 0.0f, 1.0f, 4.0f, 1.0f) + cabDrive * 1.5f, 1.8f);
+            boxRes[0].setPeak (124.0f, 2.8f, 2.0f);
+            cabBody[0].setPeak (540.0f, 1.6f, 1.1f);
+            coneNotch1[0].setPeak (1280.0f, -3.6f, 3.6f);
+            coneNotch2[0].setPeak (3400.0f, -2.8f, 4.2f);
+            coneEdge[0].setPeak (2550.0f, juce::jmap (offAx, 0.0f, 1.0f, 2.8f, 0.7f), 1.70f);
             lpf1[0].setLowPass (beamCutL, 0.80f);
             lpf2[0].setLowPass (beamCutL * 1.08f, 0.72f);
 
             hpf[1].setHighPass (92.0f, 0.80f);
-            boxRes[1].setPeak (108.0f, 3.6f, 1.9f);
-            cabBody[1].setPeak (410.0f, 2.6f + cabDrive * 1.2f, 1.2f);
-            coneNotch1[1].setPeak (980.0f,  -3.6f, 3.4f);
-            coneNotch2[1].setPeak (2850.0f, -3.8f, 4.0f);
-            coneEdge[1].setPeak (1950.0f, juce::jmap (offAx, 0.0f, 1.0f, 3.0f, 0.6f) + cabDrive * 1.3f, 1.55f);
+            boxRes[1].setPeak (108.0f, 3.2f, 1.9f);
+            cabBody[1].setPeak (410.0f, 2.2f, 1.2f);
+            coneNotch1[1].setPeak (980.0f,  -3.2f, 3.3f);
+            coneNotch2[1].setPeak (2850.0f, -3.2f, 3.8f);
+            coneEdge[1].setPeak (1950.0f, juce::jmap (offAx, 0.0f, 1.0f, 2.4f, 0.5f), 1.55f);
             lpf1[1].setLowPass (beamCutR, 0.85f);
             lpf2[1].setLowPass (beamCutR * 1.10f, 0.74f);
         }
@@ -1006,11 +1007,11 @@ public:
             for (int ch = 0; ch < 2; ++ch)
             {
                 hpf[ch].setHighPass (34.0f, 0.85f);
-                boxRes[ch].setPeak (68.0f, 3.8f + cabDrive * 1.2f, 1.35f);
-                cabBody[ch].setPeak (760.0f, 2.8f + cabDrive * 1.6f, 1.35f);
-                coneNotch1[ch].setPeak (360.0f, -2.6f, 2.1f);
-                coneNotch2[ch].setPeak (1850.0f, -2.4f, 2.8f);
-                coneEdge[ch].setPeak (2450.0f, juce::jmap (offAx, 0.0f, 1.0f, 1.8f, -0.5f), 1.6f);
+                boxRes[ch].setPeak (68.0f, 3.2f, 1.35f);
+                cabBody[ch].setPeak (760.0f, 2.2f, 1.35f);
+                coneNotch1[ch].setPeak (360.0f, -2.4f, 2.1f);
+                coneNotch2[ch].setPeak (1850.0f, -2.2f, 2.8f);
+                coneEdge[ch].setPeak (2450.0f, juce::jmap (offAx, 0.0f, 1.0f, 1.6f, -0.4f), 1.6f);
                 lpf1[ch].setLowPass (tweeterCut, 0.82f);
                 lpf2[ch].setLowPass (tweeterCut * 1.12f, 0.72f);
             }
@@ -1169,25 +1170,27 @@ public:
         }
         else if (model == 1)
         {
+            // NS-10 Nearfield calibrado: caja sellada natural (~70 Hz) y medios firmes sin caricatura nasal
             xoverHz = 2000.0f;
-            const float hfCut = juce::jmap (offAx, 0.0f, 1.0f, 12600.0f, 7800.0f);
-            hpf.setHighPass    (88.0f, 0.68f);
-            boxRes.setPeak     (125.0f, 1.1f, 1.2f);
-            midDip.setPeak     (380.0f, -1.8f, 1.15f);
-            hornPeak.setPeak   (1650.0f, juce::jmap (offAx, 0.0f, 1.0f, 4.8f, 2.6f), 0.92f);
-            hornNotch.setPeak  (5200.0f, -1.4f, 2.4f);
-            lpf.setLowPass     (hfCut, 0.76f);
+            const float hfCut = juce::jmap (offAx, 0.0f, 1.0f, 13200.0f, 8200.0f);
+            hpf.setHighPass    (70.0f, 0.70f);
+            boxRes.setPeak     (115.0f, 1.0f, 1.2f);
+            midDip.setPeak     (380.0f, -1.4f, 1.15f);
+            hornPeak.setPeak   (1700.0f, juce::jmap (offAx, 0.0f, 1.0f, 3.0f, 1.5f), 0.95f);
+            hornNotch.setPeak  (5200.0f, -1.2f, 2.4f);
+            lpf.setLowPass     (hfCut, 0.74f);
         }
         else
         {
+            // JBL Wedge calibrado: pegada de monitor sin pinchar en el eje central
             xoverHz = 1800.0f;
-            const float hfCut = juce::jmap (offAx, 0.0f, 1.0f, 13800.0f, 7200.0f);
-            hpf.setHighPass    (72.0f, 0.85f);
-            boxRes.setPeak     (105.0f, 2.6f, 1.55f);
-            midDip.setPeak     (520.0f, -2.0f, 1.25f);
-            hornPeak.setPeak   (3250.0f, juce::jmap (offAx, 0.0f, 1.0f, 3.8f, 1.0f), 1.30f);
-            hornNotch.setPeak  (6400.0f, -2.2f, 3.0f);
-            lpf.setLowPass     (hfCut, 0.80f);
+            const float hfCut = juce::jmap (offAx, 0.0f, 1.0f, 14200.0f, 7600.0f);
+            hpf.setHighPass    (68.0f, 0.82f);
+            boxRes.setPeak     (102.0f, 2.4f, 1.50f);
+            midDip.setPeak     (520.0f, -1.6f, 1.20f);
+            hornPeak.setPeak   (3150.0f, juce::jmap (offAx, 0.0f, 1.0f, 2.6f, 0.8f), 1.25f);
+            hornNotch.setPeak  (6400.0f, -1.8f, 2.8f);
+            lpf.setLowPass     (hfCut, 0.78f);
         }
 
         const float t = std::tan (juce::MathConstants<float>::pi * xoverHz / static_cast<float> (sr));
