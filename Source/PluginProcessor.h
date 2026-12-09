@@ -47,17 +47,14 @@ public:
 
     // 360° Motion Animator: telemetria lock-free (Audio -> UI) y curva Custom Draw (UI -> Audio)
     bool isMotionAnimatorActive() const noexcept { return motionVisActive.load (std::memory_order_relaxed); }
-    void getMotionCursor (float& outX, float& outY) const noexcept
-    {
-        outX = motionCursorX.load (std::memory_order_relaxed);
-        outY = motionCursorY.load (std::memory_order_relaxed);
-    }
+    float getMotionPhase() const noexcept        { return motionPhaseAtomic.load (std::memory_order_relaxed); }
     void getAnimatedMicPos (int standIdx, float& outX, float& outY) const noexcept
     {
         const auto i = static_cast<size_t> (std::clamp (standIdx, 0, 3));
         outX = animMicX[i].load (std::memory_order_relaxed);
         outY = animMicY[i].load (std::memory_order_relaxed);
     }
+    void computeMotionTargetForStand (int standIdx, float basePhase01, float& outX, float& outY) const noexcept;
 
     void setCustomMotionCurve (const std::array<float, MotionCurveEval::CustomPoints>& xs,
                                const std::array<float, MotionCurveEval::CustomPoints>& ys);
@@ -126,6 +123,7 @@ private:
 
     // 360° Motion Animator APVTS pointers
     std::atomic<float>* pMotionOn = nullptr;
+    std::atomic<float>* pMotionMode = nullptr;
     std::atomic<float>* pMotionShape = nullptr;
     std::array<std::atomic<float>*, 4> pMotionMic {};
     std::atomic<float>* pMotionMirror = nullptr;
@@ -189,11 +187,11 @@ private:
     double lastHostPpq = 0.0;
     bool   wasHostPlaying = false;
     float  motionBlend = 0.0f;
-    std::array<float, 4> motionOffsetX {}, motionOffsetY {};
+    std::array<float, 4> motionEffX {}, motionEffY {};
 
     // Telemetria lock-free hacia la UI
     std::atomic<bool>  motionVisActive { false };
-    std::atomic<float> motionCursorX { 0.0f }, motionCursorY { 0.0f };
+    std::atomic<float> motionPhaseAtomic { 0.0f };
     std::array<std::atomic<float>, 4> animMicX {}, animMicY {};
 
     // Tabla de curva dibujada por el usuario (128 puntos, lectura lock-free desde audio)
