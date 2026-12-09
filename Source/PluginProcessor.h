@@ -45,6 +45,26 @@ public:
     void setSoloMask (std::uint8_t mask) { soloMask.store (mask & 0x0Fu, std::memory_order_relaxed); }
     std::uint8_t getSoloMask() const     { return soloMask.load (std::memory_order_relaxed); }
 
+    // 360° Motion Animator: telemetria lock-free (Audio -> UI) y curva Custom Draw (UI -> Audio)
+    bool isMotionAnimatorActive() const noexcept { return motionVisActive.load (std::memory_order_relaxed); }
+    void getMotionCursor (float& outX, float& outY) const noexcept
+    {
+        outX = motionCursorX.load (std::memory_order_relaxed);
+        outY = motionCursorY.load (std::memory_order_relaxed);
+    }
+    void getAnimatedMicPos (int standIdx, float& outX, float& outY) const noexcept
+    {
+        const auto i = static_cast<size_t> (std::clamp (standIdx, 0, 3));
+        outX = animMicX[i].load (std::memory_order_relaxed);
+        outY = animMicY[i].load (std::memory_order_relaxed);
+    }
+
+    void setCustomMotionCurve (const std::array<float, MotionCurveEval::CustomPoints>& xs,
+                               const std::array<float, MotionCurveEval::CustomPoints>& ys);
+    void getCustomMotionCurve (std::array<float, MotionCurveEval::CustomPoints>& xs,
+                               std::array<float, MotionCurveEval::CustomPoints>& ys) const noexcept;
+    void evaluateCurrentMotionShape (int shapeIdx, float phase01, float& outX, float& outY) const noexcept;
+
     juce::AudioProcessorValueTreeState apvts;
 
 private:
@@ -57,6 +77,7 @@ private:
 
     void updateFiltersAndChain (bool force = false);
     void processSourceVoicingStage (juce::AudioBuffer<float>& buffer, bool roomOn);
+    void updateMotionAnimator (int numSamples);
     void processRoomStage (juce::AudioBuffer<float>& buffer, int modeIdx, bool roomOn, juce::AudioBuffer<float>* mainTapOut = nullptr);
     void processConsoleStage (juce::AudioBuffer<float>& buffer, bool hqMode);
     void processLiveFxStage (const juce::AudioBuffer<float>& feedBuffer,
@@ -100,7 +121,20 @@ private:
     std::atomic<float>* pRoomDeMud = nullptr;
     std::atomic<float>* pMainStereo = nullptr;
     std::atomic<float>* pPairSpread = nullptr;
+    std::atomic<float>* pRoomAttack = nullptr;
     std::atomic<float>* pRoomAirTail = nullptr;
+
+    // 360° Motion Animator APVTS pointers
+    std::atomic<float>* pMotionOn = nullptr;
+    std::atomic<float>* pMotionShape = nullptr;
+    std::array<std::atomic<float>*, 4> pMotionMic {};
+    std::atomic<float>* pMotionMirror = nullptr;
+    std::atomic<float>* pMotionRev = nullptr;
+    std::atomic<float>* pMotionRetrig = nullptr;
+    std::atomic<float>* pMotionSync = nullptr;
+    std::atomic<float>* pMotionRate = nullptr;
+    std::atomic<float>* pMotionDepthX = nullptr;
+    std::atomic<float>* pMotionDepthY = nullptr;
 
     std::atomic<float>* pSource = nullptr;
     std::atomic<float>* pMonitorType = nullptr;
@@ -148,6 +182,23 @@ private:
     int lastSrcIdx = -1, lastMonIdx = -1;
     float lastDrvAmt = -1.0f;
     float lastOffAxis = -1.0f;
+    bool lastMainStereo = false;
+
+    // Estado interno del 360° Motion Animator (100% hilo de audio, lock-free!)
+    double motionFreePhase = 0.0;
+    double lastHostPpq = 0.0;
+    bool   wasHostPlaying = false;
+    float  motionBlend = 0.0f;
+    std::array<float, 4> motionOffsetX {}, motionOffsetY {};
+
+    // Telemetria lock-free hacia la UI
+    std::atomic<bool>  motionVisActive { false };
+    std::atomic<float> motionCursorX { 0.0f }, motionCursorY { 0.0f };
+    std::array<std::atomic<float>, 4> animMicX {}, animMicY {};
+
+    // Tabla de curva dibujada por el usuario (128 puntos, lectura lock-free desde audio)
+    std::array<std::atomic<float>, MotionCurveEval::CustomPoints> customCurveX {};
+    std::array<std::atomic<float>, MotionCurveEval::CustomPoints> customCurveY {};
     int lastEqType = -1, lastLowF = -1, lastMidF = -1, lastHighF = -1;
     float lastHpf = -1.0f, lastLow = -99.0f, lastMid = -99.0f, lastHigh = -99.0f;
     int lastCompType = -1;
