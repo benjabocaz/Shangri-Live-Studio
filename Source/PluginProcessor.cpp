@@ -40,6 +40,7 @@ ShangriLiveStudioProcessor::ShangriLiveStudioProcessor()
     pMotionRate      = apvts.getRawParameterValue ("motionRate");
     pMotionDepthX    = apvts.getRawParameterValue ("motionDepthX");
     pMotionDepthY    = apvts.getRawParameterValue ("motionDepthY");
+    pMotionStart     = apvts.getRawParameterValue ("motionStart");
 
     pSource          = apvts.getRawParameterValue ("source");
     pMonitorType     = apvts.getRawParameterValue ("monitorType");
@@ -169,6 +170,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
         }, 4));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("motionDepthX", "Motion Depth X", 0.0f, 1.0f, 0.65f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("motionDepthY", "Motion Depth Y", 0.0f, 1.0f, 0.55f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("motionStart",  "Motion Start Phase", 0.0f, 360.0f, 0.0f));
 
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "source", "Source", juce::StringArray {
@@ -358,7 +360,8 @@ void ShangriLiveStudioProcessor::computeMotionTargetForStand (int standIdx, floa
             phaseOffset = static_cast<float> (slotIdx) / static_cast<float> (totalSlots);
     }
 
-    float ph = basePhase01 + phaseOffset;
+    const float startPhase = loadParam (pMotionStart) / 360.0f;
+    float ph = basePhase01 + startPhase + phaseOffset;
     ph -= std::floor (ph);
 
     float rx = 0.0f, ry = 0.0f;
