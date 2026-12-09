@@ -2692,30 +2692,46 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     addAndMakeVisible (presetLbl);
 
     presetBox.addItemList ({
-        "01. Stadium Rock Vocal (Slap + Throw)",
-        "02. Venue Club - Intimate Lead Vocal",
-        "03. Concert Hall - Epic Arena Vocal",
-        "04. Venue - Live Drum Kit Punch",
-        "05. Stadium - Massive Arena Drums",
-        "06. Concert Hall - Live Full Band",
-        "07. Venue - Rock Guitar Cab Live",
-        "08. Stadium - Wide Stereo Guitar Wall",
-        "09. Venue - Live Bass Rig Weight",
-        "10. JBL PA Wedge - Stage Re-Mic",
-        "11. Pure Parallel Slap & Throw (No Stage)",
-        "12. Concert Hall - 100% Wet Reverb Bus",
-        "13. 360 Butterfly Orbit - Stadium Synth",
-        "14. 360 Front-Back Sweep - Left Side",
-        "15. 360 Front-Back Sweep - Right Side",
-        "16. 360 Left-Right Arena Pan (Clean)",
-        "17. 360 Floating Acoustic Phaser",
-        "18. 360 Variable Live Haas Widener",
-        "19. 360 Lissajous Psych Drum Hall",
-        "20. NAM / Pedalboard - Line Direct Stadium",
-        "21. NAM / Modeler - FRFR White 12\" Club",
-        "22. Modern Bass Rig - FRFR 15\" Arena",
-        "23. PA Line Array + Subs - Stadium FOH",
-        "24. Close Mic NY Crush - Vocal / Snare"
+        "01. Vocal - Stadium Rock Lead (Slap + Throw)",
+        "02. Vocal - Club Intimate Lead (Tape Slap)",
+        "03. Vocal - Concert Hall Epic Arena",
+        "04. Vocal - Arena Ballad (Long Throw + Bloom)",
+        "05. Vocal - Close Mic NY Crush (Upfront FOH)",
+        "06. Vocal - Backing Choir 360 Hall Spread",
+        "07. Vocal - Tight Club Haas Doubler (L/R)",
+        "08. Vocal - Pure Parallel Slap & Throw (No Stage)",
+        "09. 360 Motion - Butterfly Orbit (Stadium Synth)",
+        "10. 360 Motion - Circle 360 Arena Tour",
+        "11. 360 Motion - Front-Back Sweep (Left Side)",
+        "12. 360 Motion - Front-Back Sweep (Right Side)",
+        "13. 360 Motion - Left-Right Arena Pan (Clean)",
+        "14. 360 Motion - Floating Acoustic Phaser (Comb)",
+        "15. 360 Motion - Variable Live Haas Widener",
+        "16. 360 Motion - Clover 4-Leaf Hall Swirl",
+        "17. 360 Motion - Star 5-Point Psych Keys",
+        "18. 360 Motion - Zig-Zag Synth Throw (Stadium)",
+        "19. Drums - Venue Club Punch (24m)",
+        "20. Drums - Concert Hall Big Kit (34m)",
+        "21. Drums - Stadium Massive Arena (65m)",
+        "22. Drums - Transient-Safe Arena Bloom (Attack)",
+        "23. Drums - Close Mic NY Slam + Clean Hall",
+        "24. Drums - 360 Lissajous Psych Drum Hall",
+        "25. Drums - Crowd-Damped Tight Live Club",
+        "26. Guitar - Venue Rock Cab Live (Mono)",
+        "27. Guitar - Stadium Wide Stereo Wall",
+        "28. Guitar - NAM / Pedalboard Line Direct Stadium",
+        "29. Guitar - NAM / Modeler FRFR White 12\" Club",
+        "30. Guitar - Dual Stereo FRFR Rig (Concert Hall)",
+        "31. Guitar - Lead Solo Arena Throw + Bite",
+        "32. Guitar - 360 Variable Haas Rock Rhythm",
+        "33. Bass - Venue Live Amp Weight (Pultec)",
+        "34. Bass - Modern Rig FRFR 15\" Arena",
+        "35. Bass - Stadium Sub Anchor + Close Crush",
+        "36. Bass Synth - Line Direct Wide Stadium Top",
+        "37. Full Band - Concert Hall Broadcast Mix",
+        "38. PA System - Line Array + Subs (Stadium FOH)",
+        "39. PA System - JBL Wedge Stage Re-Mic (Club)",
+        "40. Aux 100% Wet - Concert Hall Reverb Bus"
     }, 1);
     const int savedPreset = static_cast<int> (audioProcessor.apvts.state.getProperty ("currentPreset", 0));
     presetBox.setSelectedItemIndex (std::clamp (savedPreset, 0, presetBox.getNumItems() - 1), juce::dontSendNotification);
@@ -3315,7 +3331,10 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
 
     switch (idx)
     {
-        case 0: // 01. Stadium Rock Vocal (Slap + Throw)
+        // =====================================================================
+        // A. VOCALS FOH & CONCERT FX (01..08)
+        // =====================================================================
+        case 0: // 01. Vocal - Stadium Rock Lead (Slap + Throw)
             setParam ("source", 0.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAttack", 0.22f); setParam ("roomAirTail", 0.36f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 2.0f); setParam ("liveFxTone", 1.0f); setParam ("liveFxTime", 95.0f); setParam ("liveFxMix", 0.32f);
@@ -3325,7 +3344,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 0.0f); setParam ("compThresh", -18.0f); setParam ("compMix", 0.85f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 1: // 02. Venue Club - Intimate Lead Vocal
+        case 1: // 02. Vocal - Club Intimate Lead (Tape Slap)
             setParam ("source", 0.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAirTail", 0.32f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 0.0f); setParam ("liveFxTone", 0.0f); setParam ("liveFxTime", 82.0f); setParam ("liveFxMix", 0.24f);
@@ -3335,7 +3354,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 1.0f); setParam ("compThresh", -17.0f); setParam ("compMix", 0.90f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 2: // 03. Concert Hall - Epic Arena Vocal
+        case 2: // 03. Vocal - Concert Hall Epic Arena
             setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAttack", 0.30f); setParam ("roomAirTail", 0.40f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 1.0f); setParam ("liveFxTone", 0.0f); setParam ("liveFxTime", 108.0f); setParam ("liveFxMix", 0.30f);
@@ -3346,89 +3365,60 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 1.0f); setParam ("compThresh", -18.0f); setParam ("compMix", 0.90f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 3: // 04. Venue - Live Drum Kit Punch
-            setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
-            setParam ("pairSpread", 1.12f); setParam ("roomAttack", 0.26f); setParam ("roomAirTail", 0.36f);
-            setMics (0.0f, 0.18f, 0.95f, 0.0f, 0.52f, 0.44f, -0.70f, 0.80f, 0.34f, 0.70f, 0.80f, 0.34f);
-            setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.28f);
-            setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.2f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.2f);
-            setParam ("compType", 0.0f); setParam ("compThresh", -20.0f); setParam ("compMix", 0.85f); setParam ("compScFilter", 1.0f);
-            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.40f);
+        case 3: // 04. Vocal - Arena Ballad (Long Throw + Bloom)
+            setParam ("source", 0.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
+            setParam ("roomAttack", 0.58f); setParam ("pairSpread", 1.30f); setParam ("roomAirTail", 0.62f);
+            setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 1.0f); setParam ("liveFxTone", 2.0f); setParam ("liveFxTime", 132.0f); setParam ("liveFxMix", 0.34f);
+            setMics (0.0f, 0.16f, 0.94f, 0.0f, 0.58f, 0.36f, -0.82f, 0.84f, 0.34f, 0.82f, 0.84f, 0.34f);
+            setParam ("chamberOn", 1.0f); setParam ("chamberType", 2.0f); setParam ("chamberMix", 0.22f); setParam ("chamberDecay", 0.84f); setParam ("chamberPreDelay", 38.0f);
+            setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.12f);
+            setParam ("eqHpf", 90.0f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -2.0f); setParam ("eqHighFreq", 4.0f); setParam ("eqHigh", 2.0f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -17.5f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 4: // 05. Stadium - Massive Arena Drums
-            setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
-            setParam ("pairSpread", 1.22f); setParam ("roomAttack", 0.42f); setParam ("roomAirTail", 0.54f);
-            setMics (0.0f, 0.18f, 0.92f, 0.0f, 0.56f, 0.46f, -0.82f, 0.88f, 0.46f, 0.82f, 0.88f, 0.46f);
-            setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.26f);
-            setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.2f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.2f);
-            setParam ("compType", 0.0f); setParam ("compThresh", -21.0f); setParam ("compScFilter", 1.0f);
-            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.46f);
+        case 4: // 05. Vocal - Close Mic NY Crush (Upfront FOH)
+            setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
+            setParam ("roomAttack", 0.42f); setParam ("roomAirTail", 0.44f);
+            setMics (0.0f, 0.12f, 1.02f, 0.0f, 0.52f, 0.30f, -0.70f, 0.80f, 0.22f, 0.70f, 0.80f, 0.22f);
+            setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.24f);
+            setParam ("eqHpf", 95.0f); setParam ("eqMidFreq", 3.0f); setParam ("eqMid", 1.8f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.8f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -17.0f); setParam ("compScFilter", 1.0f);
+            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 3.0f); setParam ("parCompAmt", 0.36f);
             break;
 
-        case 5: // 06. Concert Hall - Live Full Band
-            setParam ("chainOrder", 4.0f); setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
-            setParam ("pairSpread", 1.12f); setParam ("roomAirTail", 0.48f);
-            setMics (0.0f, 0.24f, 0.94f, 0.0f, 0.56f, 0.40f, -0.68f, 0.82f, 0.30f, 0.68f, 0.82f, 0.30f);
-            setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.16f);
-            setParam ("eqHpf", 38.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.2f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 1.4f);
-            setParam ("compType", 2.0f); setParam ("compThresh", -14.5f); setParam ("compScFilter", 1.0f);
+        case 5: // 06. Vocal - Backing Choir 360 Hall Spread
+            showMotionTab = true;
+            setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 1.0f);
+            setParam ("roomAttack", 0.34f); setParam ("pairSpread", 1.38f); setParam ("roomAirTail", 0.56f);
+            setMics (0.0f, 0.30f, 0.78f, 0.0f, 0.58f, 0.48f, -0.76f, 0.80f, 0.40f, 0.76f, 0.80f, 0.40f);
+            setParam ("motionOn", 1.0f); setParam ("motionShape", 1.0f); // Circle 360 gentle hall drift
+            setParam ("motionMic1", 0.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 1.0f); setParam ("motionMic4", 1.0f);
+            setParam ("motionMirror", 1.0f); setParam ("motionRate", 1.0f); setParam ("motionDepthX", 0.42f); setParam ("motionDepthY", 0.30f);
+            setParam ("chamberOn", 1.0f); setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.24f); setParam ("chamberWidth", 1.32f);
+            setParam ("eqType", 3.0f); setParam ("eqHpf", 150.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.4f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 2.0f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -19.0f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 6: // 07. Venue - Rock Guitar Cab Live
-            setParam ("chainOrder", 2.0f); setParam ("source", 4.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
-            setParam ("roomAirTail", 0.32f);
-            setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 0.0f); setParam ("liveFxTone", 0.0f); setParam ("liveFxTime", 78.0f); setParam ("liveFxMix", 0.18f);
-            setMics (0.06f, 0.14f, 1.02f, -0.32f, 0.48f, 0.28f, -0.58f, 0.74f, 0.16f, 0.58f, 0.74f, 0.16f);
-            setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.34f);
-            setParam ("eqHpf", 80.0f); setParam ("eqMidFreq", 2.0f); setParam ("eqMid", 1.6f); setParam ("eqHighFreq", 1.0f); setParam ("eqHigh", 0.8f);
-            setParam ("compType", 0.0f); setParam ("compThresh", -17.5f); setParam ("compMix", 0.80f);
+        case 6: // 07. Vocal - Tight Club Haas Doubler (L/R)
+            setParam ("chainOrder", 1.0f); setParam ("source", 0.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f);
+            setParam ("phaseAlign", 0.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.34f);
+            setMics (0.0f, 0.10f, 1.00f, 0.0f, 0.45f, 0.0f, -0.76f, 0.34f, 0.44f, 0.76f, 0.48f, 0.44f);
+            setParam ("eqType", 3.0f); setParam ("eqTubeModel", 3.0f); setParam ("consoleDrive", 0.0f);
+            setParam ("eqHpf", 95.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.4f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -18.0f); setParam ("compMix", 0.70f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 7: // 08. Stadium - Wide Stereo Guitar Wall
-            setParam ("chainOrder", 2.0f); setParam ("source", 5.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 1.0f);
-            setParam ("pairSpread", 1.24f); setParam ("roomAirTail", 0.46f);
-            setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 1.0f); setParam ("liveFxTone", 2.0f); setParam ("liveFxTime", 112.0f); setParam ("liveFxMix", 0.26f);
-            setMics (0.0f, 0.20f, 0.94f, 0.0f, 0.54f, 0.38f, -0.80f, 0.84f, 0.36f, 0.80f, 0.84f, 0.36f);
-            setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.24f);
-            setParam ("eqHpf", 80.0f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 1.2f);
-            setParam ("compType", 1.0f); setParam ("compThresh", -16.5f); setParam ("compScFilter", 1.0f);
-            break;
-
-        case 8: // 09. Venue - Live Bass Rig Weight
-            setParam ("chainOrder", 2.0f); setParam ("source", 6.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f); setParam ("roomAirTail", 0.20f);
-            setMics (0.0f, 0.14f, 1.04f, -0.24f, 0.46f, 0.18f, -0.48f, 0.72f, 0.0f, 0.48f, 0.72f, 0.0f);
-            setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.30f);
-            setParam ("eqHpf", 32.0f); setParam ("eqLowFreq", 2.0f); setParam ("eqLow", 2.4f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -1.8f);
-            setParam ("compType", 1.0f); setParam ("compThresh", -18.5f); setParam ("compScFilter", 1.0f);
-            break;
-
-        case 9: // 10. JBL PA Wedge - Stage Re-Mic
-            setParam ("chainOrder", 2.0f); setParam ("source", 3.0f); setParam ("monitorType", 2.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
-            setParam ("roomAirTail", 0.34f);
-            setMics (0.0f, 0.20f, 0.96f, 0.0f, 0.52f, 0.36f, -0.64f, 0.78f, 0.26f, 0.64f, 0.78f, 0.26f);
-            setParam ("eqType", 3.0f); setParam ("eqTubeModel", 3.0f); setParam ("consoleDrive", 0.16f);
-            setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.5f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 0.8f);
-            setParam ("compType", 0.0f); setParam ("compThresh", -16.0f); setParam ("compMix", 0.75f);
-            break;
-
-        case 10: // 11. Pure Parallel Slap & Throw (No Stage)
+        case 7: // 08. Vocal - Pure Parallel Slap & Throw (No Stage)
             setParam ("roomOn", 0.0f); setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 2.0f); setParam ("liveFxTone", 1.0f); setParam ("liveFxTime", 96.0f); setParam ("liveFxMix", 0.38f);
             setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.14f);
             setParam ("eqHpf", 85.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.6f);
             setParam ("compType", 1.0f); setParam ("compThresh", -16.5f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 11: // 12. Concert Hall - 100% Wet Reverb Bus
-            setParam ("mode", 0.0f); setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.54f);
-            setMics (0.0f, 0.18f, 0.0f, 0.0f, 0.52f, 0.60f, -0.78f, 0.84f, 0.60f, 0.78f, 0.84f, 0.60f);
-            setParam ("eqOn", 1.0f); setParam ("eqHpf", 145.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.5f); setParam ("compOn", 0.0f);
-            break;
-
         // =====================================================================
-        // NUEVOS PRESETS v2.3.0: 360° MOTION ANIMATOR, NAM/FRFR, PA LINE ARRAY
+        // B. SYNTHS, PADS, KEYS & 360° MOTION EXPERIMENTS (09..18)
         // =====================================================================
-        case 12: // 13. 360 Butterfly Orbit - Stadium Synth
+        case 8: // 09. 360 Motion - Butterfly Orbit (Stadium Synth)
             showMotionTab = true;
             setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("roomAttack", 0.28f); setParam ("roomAirTail", 0.58f);
@@ -3440,7 +3430,18 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 2.0f); setParam ("compThresh", -14.0f); setParam ("compMix", 0.65f);
             break;
 
-        case 13: // 14. 360 Front-Back Sweep - Left Side
+        case 9: // 10. 360 Motion - Circle 360 Arena Tour
+            showMotionTab = true;
+            setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 0.0f);
+            setParam ("roomAirTail", 0.54f);
+            setMics (0.0f, 0.46f, 0.94f, 0.0f, 0.56f, 0.42f, -0.66f, 0.80f, 0.30f, 0.66f, 0.80f, 0.30f);
+            setParam ("motionOn", 1.0f); setParam ("motionShape", 1.0f); // Circle 360
+            setParam ("motionMic1", 1.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 0.0f); setParam ("motionMic4", 0.0f);
+            setParam ("motionRate", 2.0f); setParam ("motionDepthX", 0.90f); setParam ("motionDepthY", 0.80f);
+            setParam ("chamberOn", 1.0f); setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.18f);
+            break;
+
+        case 10: // 11. 360 Motion - Front-Back Sweep (Left Side)
             showMotionTab = true;
             setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 0.0f);
             setMics (-0.78f, 0.45f, 0.96f, 0.0f, 0.56f, 0.32f, -0.68f, 0.78f, 0.18f, 0.68f, 0.78f, 0.18f);
@@ -3449,7 +3450,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.92f);
             break;
 
-        case 14: // 15. 360 Front-Back Sweep - Right Side
+        case 11: // 12. 360 Motion - Front-Back Sweep (Right Side)
             showMotionTab = true;
             setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 0.0f);
             setMics (0.78f, 0.45f, 0.96f, 0.0f, 0.56f, 0.32f, -0.68f, 0.78f, 0.18f, 0.68f, 0.78f, 0.18f);
@@ -3458,7 +3459,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.92f);
             break;
 
-        case 15: // 16. 360 Left-Right Arena Pan (Clean)
+        case 12: // 13. 360 Motion - Left-Right Arena Pan (Clean)
             showMotionTab = true;
             setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("phaseAlign", 1.0f);
             setMics (0.0f, 0.26f, 0.95f, 0.0f, 0.56f, 0.38f, -0.72f, 0.80f, 0.26f, 0.72f, 0.80f, 0.26f);
@@ -3467,7 +3468,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.94f); setParam ("motionDepthY", 0.0f);
             break;
 
-        case 16: // 17. 360 Floating Acoustic Phaser (FREE DELAY, Mic 2 close sweeping F<->B)
+        case 13: // 14. 360 Motion - Floating Acoustic Phaser (Comb)
             showMotionTab = true;
             setParam ("source", 7.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("phaseAlign", 0.0f); setParam ("phaseInvert", 1.0f);
             setMics (0.0f, 0.10f, 0.90f, 0.06f, 0.18f, 0.72f, -0.50f, 0.58f, 0.0f, 0.50f, 0.58f, 0.0f);
@@ -3476,16 +3477,101 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.15f); setParam ("motionDepthY", 0.22f);
             break;
 
-        case 17: // 18. 360 Variable Live Haas Widener (Mic 1 fixed L, Mic 4 sweeping F<->B on R!)
+        case 14: // 15. 360 Motion - Variable Live Haas Widener
             showMotionTab = true;
-            setParam ("source", 4.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f); setParam ("phaseAlign", 0.0f); setParam ("roomDeMud", 1.0f);
+            setParam ("source", 7.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f); setParam ("phaseAlign", 0.0f); setParam ("roomDeMud", 1.0f);
             setMics (-0.86f, 0.10f, 0.96f, 0.0f, 0.45f, 0.0f, -0.78f, 0.50f, 0.0f, 0.86f, 0.44f, 0.88f);
             setParam ("motionOn", 1.0f); setParam ("motionShape", 3.0f);
             setParam ("motionMic1", 0.0f); setParam ("motionMic2", 0.0f); setParam ("motionMic3", 0.0f); setParam ("motionMic4", 1.0f);
             setParam ("motionMirror", 0.0f); setParam ("motionRate", 2.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.56f);
             break;
 
-        case 18: // 19. 360 Lissajous Psych Drum Hall (Mics 2-4 orbiting, Close Mic anchored!)
+        case 15: // 16. 360 Motion - Clover 4-Leaf Hall Swirl
+            showMotionTab = true;
+            setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
+            setParam ("roomAttack", 0.35f); setParam ("pairSpread", 1.32f); setParam ("roomAirTail", 0.62f);
+            setMics (0.0f, 0.24f, 0.86f, 0.0f, 0.56f, 0.54f, -0.64f, 0.78f, 0.42f, 0.64f, 0.78f, 0.42f);
+            setParam ("motionOn", 1.0f); setParam ("motionShape", 9.0f); // Clover 4-leaf
+            setParam ("motionMic1", 0.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 1.0f); setParam ("motionMic4", 1.0f);
+            setParam ("motionMirror", 1.0f); setParam ("motionRate", 2.0f); setParam ("motionDepthX", 0.74f); setParam ("motionDepthY", 0.64f);
+            setParam ("chamberOn", 1.0f); setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.24f); setParam ("chamberDecay", 0.84f);
+            break;
+
+        case 16: // 17. 360 Motion - Star 5-Point Psych Keys
+            showMotionTab = true;
+            setParam ("source", 2.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f); setParam ("phaseAlign", 0.0f);
+            setParam ("roomAirTail", 0.56f);
+            setMics (0.0f, 0.30f, 0.84f, 0.0f, 0.56f, 0.58f, -0.60f, 0.76f, 0.44f, 0.60f, 0.76f, 0.44f);
+            setParam ("motionOn", 1.0f); setParam ("motionShape", 11.0f); // Star 5-point
+            setParam ("motionMic1", 1.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 1.0f); setParam ("motionMic4", 1.0f);
+            setParam ("motionMirror", 1.0f); setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.66f); setParam ("motionDepthY", 0.52f);
+            setParam ("eqType", 1.0f); setParam ("consoleDrive", 0.28f);
+            break;
+
+        case 17: // 18. 360 Motion - Zig-Zag Synth Throw (Stadium)
+            showMotionTab = true;
+            setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
+            setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 1.0f); setParam ("liveFxTone", 2.0f); setParam ("liveFxTime", 118.0f); setParam ("liveFxMix", 0.28f);
+            setMics (0.0f, 0.40f, 0.90f, 0.0f, 0.58f, 0.44f, -0.64f, 0.80f, 0.32f, 0.64f, 0.80f, 0.32f);
+            setParam ("motionOn", 1.0f); setParam ("motionShape", 6.0f); // Zig-Zag
+            setParam ("motionMic1", 1.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 0.0f); setParam ("motionMic4", 0.0f);
+            setParam ("motionRate", 4.0f); setParam ("motionDepthX", 0.82f); setParam ("motionDepthY", 0.62f);
+            break;
+
+        // =====================================================================
+        // C. DRUMS & PERCUSSION — CLUB, HALL & STADIUM (19..25)
+        // =====================================================================
+        case 18: // 19. Drums - Venue Club Punch (24m)
+            setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
+            setParam ("pairSpread", 1.12f); setParam ("roomAttack", 0.26f); setParam ("roomAirTail", 0.36f);
+            setMics (0.0f, 0.18f, 0.95f, 0.0f, 0.52f, 0.44f, -0.70f, 0.80f, 0.34f, 0.70f, 0.80f, 0.34f);
+            setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.28f);
+            setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.2f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.2f);
+            setParam ("compType", 0.0f); setParam ("compThresh", -20.0f); setParam ("compMix", 0.85f); setParam ("compScFilter", 1.0f);
+            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.40f);
+            break;
+
+        case 19: // 20. Drums - Concert Hall Big Kit (34m)
+            setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
+            setParam ("pairSpread", 1.18f); setParam ("roomAttack", 0.32f); setParam ("roomAirTail", 0.48f);
+            setMics (0.0f, 0.18f, 0.94f, 0.0f, 0.54f, 0.46f, -0.76f, 0.84f, 0.40f, 0.76f, 0.84f, 0.40f);
+            setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.26f);
+            setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.0f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.4f);
+            setParam ("compType", 0.0f); setParam ("compThresh", -20.0f); setParam ("compScFilter", 1.0f);
+            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.42f);
+            break;
+
+        case 20: // 21. Drums - Stadium Massive Arena (65m)
+            setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
+            setParam ("pairSpread", 1.22f); setParam ("roomAttack", 0.42f); setParam ("roomAirTail", 0.54f);
+            setMics (0.0f, 0.18f, 0.92f, 0.0f, 0.56f, 0.46f, -0.82f, 0.88f, 0.46f, 0.82f, 0.88f, 0.46f);
+            setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.26f);
+            setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.2f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.2f);
+            setParam ("compType", 0.0f); setParam ("compThresh", -21.0f); setParam ("compScFilter", 1.0f);
+            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.46f);
+            break;
+
+        case 21: // 22. Drums - Transient-Safe Arena Bloom (Attack)
+            setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
+            setParam ("roomAttack", 0.65f); setParam ("pairSpread", 1.28f); setParam ("roomAirTail", 0.56f);
+            setMics (0.0f, 0.14f, 0.98f, 0.0f, 0.56f, 0.58f, -0.80f, 0.86f, 0.48f, 0.80f, 0.86f, 0.48f);
+            setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.24f);
+            setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 1.8f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.6f);
+            setParam ("compType", 0.0f); setParam ("compThresh", -18.5f); setParam ("compMix", 0.75f); setParam ("compScFilter", 1.0f);
+            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.44f);
+            break;
+
+        case 22: // 23. Drums - Close Mic NY Slam + Clean Hall
+            setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
+            setParam ("roomAttack", 0.36f); setParam ("roomAirTail", 0.44f);
+            setMics (0.0f, 0.16f, 0.98f, 0.0f, 0.54f, 0.40f, -0.74f, 0.82f, 0.32f, 0.74f, 0.82f, 0.32f);
+            setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.30f);
+            setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.2f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.4f);
+            setParam ("compType", 0.0f); setParam ("compThresh", -18.0f); setParam ("compMix", 0.70f); setParam ("compScFilter", 1.0f);
+            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 3.0f); setParam ("parCompAmt", 0.46f);
+            break;
+
+        case 23: // 24. Drums - 360 Lissajous Psych Drum Hall
             showMotionTab = true;
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("roomAttack", 0.45f); setParam ("pairSpread", 1.25f); setParam ("roomAirTail", 0.55f);
@@ -3496,7 +3582,40 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.42f);
             break;
 
-        case 19: // 20. NAM / Pedalboard - Line Direct Stadium (Full 20Hz-20kHz, zero double-cab)
+        case 24: // 25. Drums - Crowd-Damped Tight Live Club
+            setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f); setParam ("mainStereo", 1.0f);
+            setParam ("roomAirTail", 0.24f);
+            setMics (0.0f, 0.16f, 1.00f, 0.0f, 0.46f, 0.36f, -0.58f, 0.72f, 0.22f, 0.58f, 0.72f, 0.22f);
+            setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.30f);
+            setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.0f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.5f);
+            setParam ("compType", 0.0f); setParam ("compThresh", -20.5f); setParam ("compScFilter", 1.0f);
+            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 0.0f); setParam ("parCompAmt", 0.32f);
+            break;
+
+        // =====================================================================
+        // D. GUITARS — CABS, FRFR & NAM / PEDALBOARDS (26..32)
+        // =====================================================================
+        case 25: // 26. Guitar - Venue Rock Cab Live (Mono)
+            setParam ("chainOrder", 2.0f); setParam ("source", 4.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
+            setParam ("roomAirTail", 0.32f);
+            setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 0.0f); setParam ("liveFxTone", 0.0f); setParam ("liveFxTime", 78.0f); setParam ("liveFxMix", 0.18f);
+            setMics (0.06f, 0.14f, 1.02f, -0.32f, 0.48f, 0.28f, -0.58f, 0.74f, 0.16f, 0.58f, 0.74f, 0.16f);
+            setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.34f);
+            setParam ("eqHpf", 80.0f); setParam ("eqMidFreq", 2.0f); setParam ("eqMid", 1.6f); setParam ("eqHighFreq", 1.0f); setParam ("eqHigh", 0.8f);
+            setParam ("compType", 0.0f); setParam ("compThresh", -17.5f); setParam ("compMix", 0.80f);
+            break;
+
+        case 26: // 27. Guitar - Stadium Wide Stereo Wall
+            setParam ("chainOrder", 2.0f); setParam ("source", 5.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 1.0f);
+            setParam ("pairSpread", 1.24f); setParam ("roomAirTail", 0.46f);
+            setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 1.0f); setParam ("liveFxTone", 2.0f); setParam ("liveFxTime", 112.0f); setParam ("liveFxMix", 0.26f);
+            setMics (0.0f, 0.20f, 0.94f, 0.0f, 0.54f, 0.38f, -0.80f, 0.84f, 0.36f, 0.80f, 0.84f, 0.36f);
+            setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.24f);
+            setParam ("eqHpf", 80.0f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 1.2f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -16.5f); setParam ("compScFilter", 1.0f);
+            break;
+
+        case 27: // 28. Guitar - NAM / Pedalboard Line Direct Stadium
             setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAttack", 0.30f); setParam ("pairSpread", 1.20f); setParam ("roomAirTail", 0.46f);
             setMics (0.0f, 0.16f, 1.00f, 0.0f, 0.50f, 0.34f, -0.74f, 0.80f, 0.24f, 0.74f, 0.80f, 0.24f);
@@ -3504,7 +3623,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 1.0f); setParam ("compThresh", -16.0f); setParam ("compMix", 0.65f);
             break;
 
-        case 20: // 21. NAM / Modeler - FRFR White 12" Club
+        case 28: // 29. Guitar - NAM / Modeler FRFR White 12" Club
             setParam ("chainOrder", 2.0f); setParam ("source", 8.0f); setParam ("monitorType", 0.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f);
             setParam ("mainStereo", 0.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.34f);
             setMics (0.08f, 0.14f, 1.02f, -0.26f, 0.48f, 0.30f, -0.58f, 0.76f, 0.16f, 0.58f, 0.76f, 0.16f);
@@ -3512,7 +3631,47 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 0.0f); setParam ("compThresh", -17.0f); setParam ("compMix", 0.75f);
             break;
 
-        case 21: // 22. Modern Bass Rig - FRFR 15" Arena
+        case 29: // 30. Guitar - Dual Stereo FRFR Rig (Concert Hall)
+            setParam ("chainOrder", 2.0f); setParam ("source", 8.0f); setParam ("monitorType", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f);
+            setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 1.0f); setParam ("pairSpread", 1.26f); setParam ("roomAttack", 0.28f); setParam ("roomAirTail", 0.48f);
+            setMics (0.0f, 0.18f, 0.96f, 0.0f, 0.52f, 0.40f, -0.78f, 0.82f, 0.30f, 0.78f, 0.82f, 0.30f);
+            setParam ("eqType", 0.0f); setParam ("consoleDrive", 0.22f); setParam ("eqHpf", 78.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.4f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -16.0f); setParam ("compMix", 0.70f);
+            break;
+
+        case 30: // 31. Guitar - Lead Solo Arena Throw + Bite
+            setParam ("chainOrder", 2.0f); setParam ("source", 4.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
+            setParam ("roomAttack", 0.34f); setParam ("roomAirTail", 0.44f);
+            setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 2.0f); setParam ("liveFxTone", 1.0f); setParam ("liveFxTime", 104.0f); setParam ("liveFxMix", 0.36f);
+            setMics (0.0f, 0.10f, 1.04f, 0.0f, 0.48f, 0.28f, -0.72f, 0.80f, 0.22f, 0.72f, 0.80f, 0.22f);
+            setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.38f);
+            setParam ("eqHpf", 95.0f); setParam ("eqMidFreq", 3.0f); setParam ("eqMid", 2.4f);
+            setParam ("compType", 0.0f); setParam ("compThresh", -19.0f); setParam ("compMix", 0.80f);
+            break;
+
+        case 31: // 32. Guitar - 360 Variable Haas Rock Rhythm
+            showMotionTab = true;
+            setParam ("chainOrder", 2.0f); setParam ("source", 4.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f);
+            setParam ("phaseAlign", 0.0f); setParam ("roomDeMud", 1.0f);
+            setMics (-0.88f, 0.10f, 0.96f, 0.0f, 0.45f, 0.0f, -0.78f, 0.50f, 0.0f, 0.88f, 0.44f, 0.90f);
+            setParam ("motionOn", 1.0f); setParam ("motionShape", 3.0f);
+            setParam ("motionMic1", 0.0f); setParam ("motionMic2", 0.0f); setParam ("motionMic3", 0.0f); setParam ("motionMic4", 1.0f);
+            setParam ("motionMirror", 0.0f); setParam ("motionRate", 2.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.48f);
+            setParam ("eqType", 2.0f); setParam ("consoleDrive", 0.30f); setParam ("eqHpf", 90.0f); setParam ("eqMidFreq", 2.0f); setParam ("eqMid", 1.4f);
+            break;
+
+        // =====================================================================
+        // E. BASS — LIVE RIGS, FRFR 15" & SUB PA (33..36)
+        // =====================================================================
+        case 32: // 33. Bass - Venue Live Amp Weight (Pultec)
+            setParam ("chainOrder", 2.0f); setParam ("source", 6.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f); setParam ("roomAirTail", 0.20f);
+            setMics (0.0f, 0.14f, 1.04f, -0.24f, 0.46f, 0.18f, -0.48f, 0.72f, 0.0f, 0.48f, 0.72f, 0.0f);
+            setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.30f);
+            setParam ("eqHpf", 32.0f); setParam ("eqLowFreq", 2.0f); setParam ("eqLow", 2.4f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -1.8f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -18.5f); setParam ("compScFilter", 1.0f);
+            break;
+
+        case 33: // 34. Bass - Modern Rig FRFR 15" Arena
             setParam ("chainOrder", 2.0f); setParam ("source", 8.0f); setParam ("monitorType", 1.0f); setParam ("room", 2.0f); setParam ("walls", 0.0f);
             setParam ("mainStereo", 0.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.26f);
             setMics (0.0f, 0.14f, 1.04f, 0.0f, 0.48f, 0.24f, -0.60f, 0.74f, 0.12f, 0.60f, 0.74f, 0.12f);
@@ -3521,7 +3680,38 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 0.0f); setParam ("compThresh", -19.0f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 22: // 23. PA Line Array + Subs - Stadium FOH
+        case 34: // 35. Bass - Stadium Sub Anchor + Close Crush
+            setParam ("chainOrder", 2.0f); setParam ("source", 6.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
+            setParam ("roomAirTail", 0.26f);
+            setMics (0.0f, 0.12f, 1.04f, 0.0f, 0.48f, 0.28f, -0.66f, 0.76f, 0.16f, 0.66f, 0.76f, 0.16f);
+            setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.34f);
+            setParam ("eqHpf", 32.0f); setParam ("eqLowFreq", 1.0f); setParam ("eqLow", 2.2f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", 1.4f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -18.0f); setParam ("compScFilter", 1.0f);
+            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 3.0f); setParam ("parCompAmt", 0.34f);
+            break;
+
+        case 35: // 36. Bass Synth - Line Direct Wide Stadium Top
+            setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 0.0f); setParam ("roomDeMud", 1.0f);
+            setParam ("pairSpread", 1.38f); setParam ("roomAttack", 0.24f); setParam ("roomAirTail", 0.36f);
+            setMics (0.0f, 0.10f, 1.04f, 0.0f, 0.48f, 0.38f, -0.78f, 0.76f, 0.28f, 0.78f, 0.76f, 0.28f);
+            setParam ("eqType", 1.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.26f);
+            setParam ("eqHpf", 30.0f); setParam ("eqLowFreq", 2.0f); setParam ("eqLow", 2.4f);
+            setParam ("compType", 0.0f); setParam ("compThresh", -17.5f); setParam ("compMix", 0.75f); setParam ("compScFilter", 1.0f);
+            break;
+
+        // =====================================================================
+        // F. FULL BAND, PA LINE ARRAY & AUX BUSES (37..40)
+        // =====================================================================
+        case 36: // 37. Full Band - Concert Hall Broadcast Mix
+            setParam ("chainOrder", 4.0f); setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
+            setParam ("pairSpread", 1.12f); setParam ("roomAirTail", 0.48f);
+            setMics (0.0f, 0.24f, 0.94f, 0.0f, 0.56f, 0.40f, -0.68f, 0.82f, 0.30f, 0.68f, 0.82f, 0.30f);
+            setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.16f);
+            setParam ("eqHpf", 38.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.2f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 1.4f);
+            setParam ("compType", 2.0f); setParam ("compThresh", -14.5f); setParam ("compScFilter", 1.0f);
+            break;
+
+        case 37: // 38. PA System - Line Array + Subs (Stadium FOH)
             setParam ("chainOrder", 2.0f); setParam ("source", 9.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("roomAttack", 0.24f); setParam ("pairSpread", 1.18f); setParam ("roomAirTail", 0.44f);
             setMics (0.0f, 0.24f, 0.94f, 0.0f, 0.56f, 0.38f, -0.74f, 0.84f, 0.30f, 0.74f, 0.84f, 0.30f);
@@ -3530,13 +3720,19 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 2.0f); setParam ("compThresh", -15.0f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 23: // 24. Close Mic NY Crush - Vocal / Snare (PAR ROUTE = Close Mic!)
-            setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
-            setParam ("roomAttack", 0.42f); setParam ("roomAirTail", 0.46f);
-            setMics (0.0f, 0.12f, 1.02f, 0.0f, 0.52f, 0.32f, -0.70f, 0.80f, 0.24f, 0.70f, 0.80f, 0.24f);
-            setParam ("eqType", 0.0f); setParam ("consoleDrive", 0.24f); setParam ("eqHpf", 90.0f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.6f);
-            setParam ("compType", 1.0f); setParam ("compThresh", -17.0f); setParam ("compScFilter", 1.0f);
-            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 3.0f); setParam ("parCompAmt", 0.36f);
+        case 38: // 39. PA System - JBL Wedge Stage Re-Mic (Club)
+            setParam ("chainOrder", 2.0f); setParam ("source", 3.0f); setParam ("monitorType", 2.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
+            setParam ("roomAirTail", 0.34f);
+            setMics (0.0f, 0.20f, 0.96f, 0.0f, 0.52f, 0.36f, -0.64f, 0.78f, 0.26f, 0.64f, 0.78f, 0.26f);
+            setParam ("eqType", 3.0f); setParam ("eqTubeModel", 3.0f); setParam ("consoleDrive", 0.16f);
+            setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.5f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 0.8f);
+            setParam ("compType", 0.0f); setParam ("compThresh", -16.0f); setParam ("compMix", 0.75f);
+            break;
+
+        case 39: // 40. Aux 100% Wet - Concert Hall Reverb Bus
+            setParam ("mode", 0.0f); setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.54f);
+            setMics (0.0f, 0.18f, 0.0f, 0.0f, 0.52f, 0.60f, -0.78f, 0.84f, 0.60f, 0.78f, 0.84f, 0.60f);
+            setParam ("eqOn", 1.0f); setParam ("eqHpf", 145.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.5f); setParam ("compOn", 0.0f);
             break;
 
         default: break;
