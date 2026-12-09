@@ -227,6 +227,7 @@ private:
     std::atomic<float>* pMotionMirror = nullptr;
     std::atomic<float>* pMotionDepthX = nullptr;
     std::atomic<float>* pMotionDepthY = nullptr;
+    std::atomic<float>* pMotionStart = nullptr;
     std::atomic<float>* pRoom = nullptr;
     std::atomic<float>* pMode = nullptr;
     std::array<std::atomic<float>*, 4> pMotionMic {};
@@ -242,11 +243,21 @@ private:
     int lastMode = -1;
     int lastMirror = -1;
     int lastRoom = -1;
+    int lastPlugMode = -1;
     bool lastActive = false;
     std::uint8_t lastMicMask = 0;
-    float lastDepthX = -1.0f, lastDepthY = -1.0f;
+    float lastDepthX = -1.0f, lastDepthY = -1.0f, lastStartDeg = -1.0f;
+    std::array<float, 4> lastMicX { -9.0f, -9.0f, -9.0f, -9.0f };
+    std::array<float, 4> lastMicY { -9.0f, -9.0f, -9.0f, -9.0f };
+    std::array<float, 4> lastMicGain { -9.0f, -9.0f, -9.0f, -9.0f };
 
     bool isDrawing = false;
+    bool hasSmoothPos = false;
+    bool shiftStraightActive = false;
+    bool usedStraightLines = false;
+    juce::Point<float> smoothDrawPos { 0.0f, 0.0f };
+    juce::Point<float> straightAnchor { 0.0f, 0.0f };
+    juce::Point<float> straightPreview { 0.0f, 0.0f };
     std::vector<juce::Point<float>> rawDrawPts;
 };
 
@@ -504,8 +515,8 @@ private:
     juce::ToggleButton motionRetrigBtn { "RETRIG" };
     juce::ToggleButton motionSyncBtn   { "SYNC" };
     juce::ComboBox     motionRateBox;
-    juce::Slider       motionDepthXSlider, motionDepthYSlider;
-    juce::Label        motionDepthXLbl, motionDepthYLbl;
+    juce::Slider       motionDepthXSlider, motionDepthYSlider, motionStartSlider;
+    juce::Label        motionDepthXLbl, motionDepthYLbl, motionStartLbl;
 
     UserComboBox sourceBox;
     juce::ComboBox modeBox, chainBox, liveFxModeBox, liveFxToneBox, monitorBox, roomBox, wallsBox, eqTubeBox, chamberBox;
@@ -545,7 +556,7 @@ private:
     std::unique_ptr<SliderAtt> pairWidthAtt, stageAttackAtt, airTailAtt;
     std::unique_ptr<SliderAtt> chMixAtt, chDecayAtt, chPreAtt, chWidthAtt;
     std::unique_ptr<SliderAtt> compThreshAtt, compMixAtt, parAmtAtt, outGainAtt;
-    std::unique_ptr<SliderAtt> motionDepthXAtt, motionDepthYAtt;
+    std::unique_ptr<SliderAtt> motionDepthXAtt, motionDepthYAtt, motionStartAtt;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ShangriLiveStudioEditor)
 };
