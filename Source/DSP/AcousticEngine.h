@@ -381,7 +381,8 @@ public:
         }
 
         storage.assign (total, 0.0f);
-        dcCoeff = std::exp (-juce::MathConstants<float>::twoPi * 24.0f / fs);
+        dcCoeff       = std::exp (-juce::MathConstants<float>::twoPi * 24.0f / fs);
+        rwSmoothCoeff = 1.0f - std::exp (-1.0f / (0.28f * fs));
         reset();
     }
 
@@ -449,7 +450,23 @@ public:
         const F4 neg032V      = F4::set1 (-0.32f);
         const F4 dcCoeffV     = F4::set1 (dcCoeff);
 
-        // 1. LFO vectorizado en 2 registros SIMD4 (8 osciladores simultaneos)
+        // 1. LFO + Random Walk organico sub-rate (cada 32 muestras, ~0% CPU, colas de estadio sin periodicidad!)
+        if (--rwCountdown <= 0)
+        {
+            rwCountdown = 32;
+            for (size_t i = 0; i < NumLines; ++i)
+            {
+                rngState ^= rngState << 13;
+                rngState ^= rngState >> 17;
+                rngState ^= rngState << 5;
+                rwTarget[i] = static_cast<float> (static_cast<std::int32_t> (rngState)) * 4.65661287e-10f;
+            }
+        }
+
+        const F4 rwSmV = F4::set1 (rwSmoothCoeff);
+        const F4 sinW  = F4::mul (modDepthV, F4::set1 (0.50f));
+        const F4 rwW   = F4::mul (modDepthV, F4::set1 (0.50f));
+
         F4 ph0 = F4::add (F4::load (lfoPhase.data()),     F4::load (lfoInc.data()));
         F4 ph1 = F4::add (F4::load (lfoPhase.data() + 4), F4::load (lfoInc.data() + 4));
         ph0 = F4::selectGe (ph0, twoPiV, F4::sub (ph0, twoPiV), ph0);
@@ -457,8 +474,17 @@ public:
         ph0.store (lfoPhase.data());
         ph1.store (lfoPhase.data() + 4);
 
-        const F4 d0V = F4::fma (Simd4::fastSin4 (ph0), modDepthV, F4::load (baseDelaySamples.data()));
-        const F4 d1V = F4::fma (Simd4::fastSin4 (ph1), modDepthV, F4::load (baseDelaySamples.data() + 4));
+        F4 rw0 = F4::load (rwState.data());
+        F4 rw1 = F4::load (rwState.data() + 4);
+        rw0 = F4::fma (rwSmV, F4::sub (F4::load (rwTarget.data()),     rw0), rw0);
+        rw1 = F4::fma (rwSmV, F4::sub (F4::load (rwTarget.data() + 4), rw1), rw1);
+        rw0.store (rwState.data());
+        rw1.store (rwState.data() + 4);
+
+        const F4 mod0 = F4::fma (Simd4::fastSin4 (ph0), sinW, F4::mul (rw0, rwW));
+        const F4 mod1 = F4::fma (Simd4::fastSin4 (ph1), sinW, F4::mul (rw1, rwW));
+        const F4 d0V  = F4::add (F4::load (baseDelaySamples.data()),     mod0);
+        const F4 d1V  = F4::add (F4::load (baseDelaySamples.data() + 4), mod1);
 
         alignas(16) float dArr[NumLines];
         d0V.store (dArr);
@@ -582,7 +608,11 @@ private:
         hpState.fill (0.0f);
         dcIn.fill (0.0f);
         dcOut.fill (0.0f);
+        rwState.fill (0.0f);
+        rwTarget.fill (0.0f);
         writePos = 0;
+        rwCountdown = 1;
+        rngState = 0x5A171974u;
         for (int i = 0; i < NumLines; ++i)
             lfoPhase[static_cast<size_t> (i)] = static_cast<float> (i) * 0.785f;
     }
@@ -594,7 +624,9 @@ private:
     double sr = 44100.0;
     size_t writePos = 0;
     size_t clearCursor = 0;
-    float rt60 = 2.2f, damp = 0.35f, hpCoeff = 0.015f, dcCoeff = 0.9966f, modDepthSamples = 10.0f;
+    int rwCountdown = 1;
+    std::uint32_t rngState = 0x5A171974u;
+    float rt60 = 2.2f, damp = 0.35f, hpCoeff = 0.015f, dcCoeff = 0.9966f, rwSmoothCoeff = 0.0001f, modDepthSamples = 10.0f;
 
     std::vector<float> storage;
     std::array<size_t, NumLines> lineOffset {}, lineSize {}, lineMask {};
@@ -607,6 +639,97 @@ private:
     alignas(16) std::array<float, NumLines> dcOut {};
     alignas(16) std::array<float, NumLines> lfoPhase {};
     alignas(16) std::array<float, NumLines> lfoInc {};
+    alignas(16) std::array<float, NumLines> rwState {};
+    alignas(16) std::array<float, NumLines> rwTarget {};
+};
+
+//==============================================================================
+// 360° Motion Animator Curves (12 figuras vectoriales + Custom Draw 128 puntos)
+// Compartido entre el hilo de audio (lock-free) y el visor 2D / escenario 3D
+//==============================================================================
+struct MotionCurveEval
+{
+    static constexpr int CustomPoints = 128;
+
+    static inline void evaluatePreset (int shapeIdx, float phase01, float& outX, float& outY) noexcept
+    {
+        const float ph = phase01 - std::floor (phase01);
+        const float t  = ph * juce::MathConstants<float>::twoPi;
+
+        switch (std::clamp (shapeIdx, 0, 11))
+        {
+            case 0: // Square
+            {
+                const float p = ph * 4.0f;
+                if (p < 1.0f)      { outX = -1.0f + 2.0f * p;          outY = -1.0f; }
+                else if (p < 2.0f) { outX =  1.0f;                     outY = -1.0f + 2.0f * (p - 1.0f); }
+                else if (p < 3.0f) { outX =  1.0f - 2.0f * (p - 2.0f); outY =  1.0f; }
+                else               { outX = -1.0f;                     outY =  1.0f - 2.0f * (p - 3.0f); }
+                return;
+            }
+            case 1: // Circle 360
+                outX = std::cos (t);
+                outY = std::sin (t);
+                return;
+            case 2: // Triangle
+            {
+                static constexpr float vx[3] { 0.0f, 0.95f, -0.95f };
+                static constexpr float vy[3] { -1.0f, 0.85f,  0.85f };
+                const float p = ph * 3.0f;
+                const int i = static_cast<int> (p) % 3;
+                const int j = (i + 1) % 3;
+                const float f = p - std::floor (p);
+                outX = vx[i] + (vx[j] - vx[i]) * f;
+                outY = vy[i] + (vy[j] - vy[i]) * f;
+                return;
+            }
+            case 3: // Line F <-> B (Front / Back smooth cosine)
+                outX = 0.0f;
+                outY = -std::cos (t);
+                return;
+            case 4: // Line L <-> R (Left / Right smooth sine)
+                outX = std::sin (t);
+                outY = 0.0f;
+                return;
+            case 5: // Sine Wave Sweep
+            {
+                const float u = (ph < 0.5f) ? (2.0f * ph) : (2.0f * (1.0f - ph));
+                outX = -1.0f + 2.0f * u;
+                outY = std::sin (u * juce::MathConstants<float>::twoPi) * (ph < 0.5f ? 1.0f : -1.0f);
+                return;
+            }
+            case 6: // Zig-Zag Sweep
+            {
+                const float u = (ph < 0.5f) ? (2.0f * ph) : (2.0f * (1.0f - ph));
+                outX = -1.0f + 2.0f * u;
+                outY = std::sin (t * 3.0f) * 0.90f;
+                return;
+            }
+            case 7: // Infinity / Butterfly (360 Figure-8)
+                outX = std::sin (t);
+                outY = std::sin (2.0f * t) * 0.85f;
+                return;
+            case 8: // Lissajous 3:2
+                outX = std::sin (2.0f * t);
+                outY = std::cos (3.0f * t);
+                return;
+            case 9: // Clover (4-leaf rose)
+            {
+                const float r = std::cos (2.0f * t);
+                outX = r * std::cos (t);
+                outY = r * std::sin (t);
+                return;
+            }
+            case 10: // Double Orbit (symmetric figure-8 nested rings)
+                outX = 0.65f * std::cos (t) + 0.35f * std::cos (3.0f * t);
+                outY = 0.65f * std::sin (t) + 0.35f * std::sin (3.0f * t);
+                return;
+            default: // 11: Star (5-point hypotrochoid)
+                outX =  0.62f * std::sin (t) + 0.38f * std::sin (4.0f * t);
+                outY = -0.62f * std::cos (t) + 0.38f * std::cos (4.0f * t);
+                return;
+        }
+    }
 };
 
 struct MultiMicRoomConfig
@@ -624,9 +747,11 @@ struct MultiMicRoomConfig
     std::uint8_t soloMask = 0;
 
     float pairSpread = 1.0f;
+    float roomAttack = 0.0f;
     float roomAirTail = 0.40f;
 
     bool roomParallelCrush = false;
+    bool mainParallelCrush = false;
     float roomParallelAmt  = 0.45f;
 
     std::array<float, 4> micX    { 0.0f, -0.28f, -0.58f, 0.58f };
@@ -668,8 +793,13 @@ public:
         wasRoomActive = false;
         wasChamberActive = false;
 
-        transFastCoeff = 1.0f - std::exp (-1.0f / (0.0018f * fs));
-        transSlowCoeff = 1.0f - std::exp (-1.0f / (0.0280f * fs));
+        transFastCoeff  = 1.0f - std::exp (-1.0f / (0.0018f * fs));
+        transSlowCoeff  = 1.0f - std::exp (-1.0f / (0.0280f * fs));
+        atkFastCoeff    = 1.0f - std::exp (-1.0f / (0.0025f * fs));
+        atkFastRelCoeff = 1.0f - std::exp (-1.0f / (0.0220f * fs));
+        atkSlowCoeff    = 1.0f - std::exp (-1.0f / (0.0320f * fs));
+        atkSlowRelCoeff = 1.0f - std::exp (-1.0f / (0.1400f * fs));
+        atkDipSmCoeff   = 1.0f - std::exp (-1.0f / (0.0030f * fs));
 
         // Buffer ER contiguo calibrado hasta Estadio 65m (max ~395 ms -> 420 ms = 256 KB @ 48 kHz)
         size_t needed = std::max<size_t> (128, static_cast<size_t> (sr * 0.42) + 32);
@@ -707,6 +837,8 @@ public:
 
         roomAmbComp.prepare (sr);
         roomAmbComp.configure (3, -24.0f, true, true, false);
+        mainParComp.prepare (sr);
+        mainParComp.configure (3, -24.0f, true, true, false);
         chamberAmbComp.prepare (sr);
         chamberAmbComp.configure (3, -24.0f, true, true, false);
 
@@ -758,6 +890,7 @@ public:
         er2DampLpL = er2DampLpR = 0.0f;
         ambTransFastL = ambTransFastR = 0.0f;
         ambTransSlowL = ambTransSlowR = 0.0f;
+        atkFastEnv = atkSlowEnv = 0.0f; atkFadePos = 1.0f; atkSmGain = 1.0f; atkArmed = true;
         smLowDb = smMidDb = smHighDb = 0.0f;
 
         lastProxDb = -99.0f;
@@ -846,7 +979,7 @@ public:
             // v2.2.0: 1:STAGE CLOSE 100% fiel a la consola (sin EQ oculto mainMicVoice); solo fisica real de distancia y sala
             mainMicVoice.setBypass();
             float pairCut = 125.0f, farCut = 175.0f;
-            switch (std::clamp (cfg.sourceIdx, 0, 6))
+            switch (std::clamp (cfg.sourceIdx, 0, 9))
             {
                 case 0:
                     pairCut = 165.0f; farCut = 230.0f;
@@ -872,6 +1005,18 @@ public:
                 case 6:
                     pairCut = 170.0f; farCut = 230.0f;
                     ambMicVoice.setHighShelf (5200.0f, -2.2f);
+                    break;
+                case 7: // Line / Direct (Full-Range transparente)
+                    pairCut = 115.0f; farCut = 155.0f;
+                    ambMicVoice.setBypass();
+                    break;
+                case 8: // FRFR Cab (Full-Range wedge)
+                    pairCut = 120.0f; farCut = 160.0f;
+                    ambMicVoice.setBypass();
+                    break;
+                case 9: // PA Line Array + Dual-18 Subs
+                    pairCut = 105.0f; farCut = 145.0f;
+                    ambMicVoice.setBypass();
                     break;
             }
             midPhaseHpf.setHighPass   (pairCut, 0.7071f);
@@ -991,12 +1136,15 @@ public:
         float floorErGain = 1.0f;
         float proxMaxDb = 2.2f;
 
-        switch (std::clamp (cfg.sourceIdx, 0, 6))
+        switch (std::clamp (cfg.sourceIdx, 0, 9))
         {
             case 0: srcHeightZ = 1.85f; sideErGain = 0.90f; floorErGain = 0.78f; proxMaxDb = 2.8f; break;
             case 1: srcHeightZ = 1.20f; sideErGain = 1.24f; floorErGain = 1.25f; proxMaxDb = 1.8f; break;
             case 2: srcHeightZ = 1.50f; sideErGain = 1.18f; floorErGain = 0.95f; proxMaxDb = 1.6f; break;
             case 3: srcHeightZ = 2.20f; sideErGain = 1.05f; floorErGain = 0.95f; proxMaxDb = 2.0f; break;
+            case 7: srcHeightZ = 1.55f; sideErGain = 1.00f; floorErGain = 0.90f; proxMaxDb = 1.8f; break;
+            case 8: srcHeightZ = 0.75f; sideErGain = 1.06f; floorErGain = 1.20f; proxMaxDb = 2.1f; break;
+            case 9: srcHeightZ = 3.80f; sideErGain = 1.15f; floorErGain = 1.10f; proxMaxDb = 1.8f; break;
             default: srcHeightZ = 1.05f; sideErGain = 1.08f; floorErGain = 1.15f; proxMaxDb = 2.4f; break;
         }
         const float micHeightZ = 1.65f;
@@ -1239,6 +1387,11 @@ public:
         const bool doMainStereo    = cfg.mainStereo;
         const bool doDeMud         = cfg.deMudOn;
         const bool doParCrush      = cfg.roomParallelCrush && (cfg.roomParallelAmt > 0.001f);
+        const bool doMainParCrush  = cfg.mainParallelCrush && (cfg.roomParallelAmt > 0.001f) && stand0Active;
+        const float roomAtk        = std::clamp (cfg.roomAttack, 0.0f, 1.0f);
+        const float atkRampSec     = 0.015f + std::pow (roomAtk, 1.30f) * 0.165f;
+        const float atkRampInc     = 1.0f / (atkRampSec * fs);
+        const float atkMinGain     = 1.0f - 0.88f * roomAtk;
         const int  srcMode         = cfg.sourceIdx;
 
         const bool captureMainTap = (mainTapOut != nullptr)
@@ -1301,7 +1454,7 @@ public:
                 normBuf[k]   = smSumNorm * outGainSign;
 
                 float srcL = dryL, srcR = dryR;
-                if ((srcMode == 0 && ! doMainStereo) || srcMode == 4 || srcMode == 6)
+                if (((srcMode == 0 || srcMode == 7 || srcMode == 8 || srcMode == 9) && ! doMainStereo) || srcMode == 4 || srcMode == 6)
                 {
                     srcL = srcR = 0.5f * (dryL + dryR);
                 }
@@ -1563,6 +1716,58 @@ public:
                     ambBufR[k] /= (1.0f + std::max (0.0f, ambTransFastR - ambTransSlowR) * 1.45f);
                 }
 
+                // STAGE ATTACK: fade-in real sobre Mics 2-4 llegando a 1.000 neutro exacto (0.0 dB perdida!)
+                if (roomAtk > 0.002f)
+                {
+                    float lFast = atkFastEnv, lSlow = atkSlowEnv;
+                    float lPos  = atkFadePos, lGain = atkSmGain;
+                    bool  lArm  = atkArmed;
+
+                    const float lFAtk = atkFastCoeff, lFRel = atkFastRelCoeff;
+                    const float lSAtk = atkSlowCoeff, lSRel = atkSlowRelCoeff;
+                    const float lDipC = atkDipSmCoeff, lInc = atkRampInc, lMin = atkMinGain;
+
+                    for (int k = 0; k < chunk; ++k)
+                    {
+                        const float x = dryRefBuf[k];
+                        lFast += ((x > lFast) ? lFAtk : lFRel) * (x - lFast);
+                        lSlow += ((x > lSlow) ? lSAtk : lSRel) * (x - lSlow);
+
+                        if (lArm)
+                        {
+                            if (lFast > 0.012f && lFast > lSlow * 1.55f + 0.008f)
+                            {
+                                lPos = 0.0f;
+                                lArm = false;
+                            }
+                        }
+                        else if (lFast <= lSlow * 1.12f + 0.004f)
+                        {
+                            lArm = true;
+                        }
+
+                        if (lPos < 1.0f)
+                            lPos = std::min (1.0f, lPos + lInc);
+
+                        const float curve   = lPos * lPos * (3.0f - 2.0f * lPos);
+                        const float targetG = lMin + (1.0f - lMin) * curve;
+                        lGain = (targetG < lGain) ? (lGain + lDipC * (targetG - lGain)) : targetG;
+
+                        ambBufL[k] *= lGain;
+                        ambBufR[k] *= lGain;
+                    }
+
+                    atkFastEnv = lFast; atkSlowEnv = lSlow;
+                    atkFadePos = lPos;  atkSmGain  = lGain;
+                    atkArmed   = lArm;
+                }
+                else
+                {
+                    atkFadePos = 1.0f;
+                    atkSmGain  = 1.0f;
+                    atkArmed   = true;
+                }
+
                 roomWetCleaner.processStereoBlock (ambBufL, ambBufR, dryRefBuf, chunk);
 
                 ambMicVoice.processStereoBlock      (ambBufL, ambBufR, chunk);
@@ -1581,7 +1786,14 @@ public:
 
                 if (doParCrush)
                     roomAmbComp.processStereoBlock (ambBufL, ambBufR, chunk, cfg.roomParallelAmt, dummyGr);
+            }
 
+            // Compresion paralela dedicada exclusivamente a 1:STAGE CLOSE (PAR ROUTE = Close Mic)
+            if (doMainParCrush)
+                mainParComp.processStereoBlock (mainBufL, mainBufR, chunk, cfg.roomParallelAmt, dummyGr);
+
+            if (anyAmbMicActive)
+            {
                 if (captureMainTap)
                 {
                     for (int k = 0; k < chunk; ++k)
@@ -1834,6 +2046,7 @@ private:
         farLDecor.reset(); farLDecor2.reset(); farRDecor.reset(); farRDecor2.reset();
         mainMicVoice.reset(); ambMicVoice.reset();
         roomAmbComp.reset();
+        mainParComp.reset();
         roomWetCleaner.reset();
         midPhaseHpf.reset(); airPhaseHpf.reset(); deccaPhaseHpf.reset();
         mainProxShelf.reset();
@@ -1848,6 +2061,7 @@ private:
         er2DampLpL = er2DampLpR = 0.0f;
         ambTransFastL = ambTransFastR = 0.0f;
         ambTransSlowL = ambTransSlowR = 0.0f;
+        atkFastEnv = atkSlowEnv = 0.0f; atkFadePos = 1.0f; atkSmGain = 1.0f; atkArmed = true;
     }
 
     void resetChamberScalarStates() noexcept
@@ -1948,6 +2162,11 @@ private:
     float transFastCoeff = 0.01f, transSlowCoeff = 0.001f;
     float ambTransFastL = 0.0f, ambTransFastR = 0.0f;
     float ambTransSlowL = 0.0f, ambTransSlowR = 0.0f;
+    float atkFastCoeff = 0.008f, atkFastRelCoeff = 0.001f;
+    float atkSlowCoeff = 0.0007f, atkSlowRelCoeff = 0.00015f, atkDipSmCoeff = 0.007f;
+    float atkFastEnv = 0.0f, atkSlowEnv = 0.0f;
+    float atkFadePos = 1.0f, atkSmGain = 1.0f;
+    bool  atkArmed   = true;
 
     float smLowDb = 0.0f, smMidDb = 0.0f, smHighDb = 0.0f;
     float smSumNorm = 1.0f;
@@ -1988,7 +2207,7 @@ private:
     StereoBiquad chamberInHpf, chamberInLpf, chamberVoicePeak;
     StereoBiquad chamberBoomDip, chamberSubHpf;
     HadamardFDN roomFdn, chamberFdn;
-    VintageCompressor roomAmbComp, chamberAmbComp;
+    VintageCompressor roomAmbComp, mainParComp, chamberAmbComp;
 
     TightStereoDelay preDelay;
     juce::dsp::Convolution customConvolver;
