@@ -133,6 +133,7 @@ private:
     std::atomic<float>* pMotionRate = nullptr;
     std::atomic<float>* pMotionDepthX = nullptr;
     std::atomic<float>* pMotionDepthY = nullptr;
+    std::atomic<float>* pMotionStart = nullptr;
 
     std::atomic<float>* pSource = nullptr;
     std::atomic<float>* pMonitorType = nullptr;
