@@ -841,6 +841,32 @@ void TouringMetalLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::But
 {
     auto area = button.getLocalBounds().toFloat().reduced (0.5f);
     const bool toggled = button.getToggleState();
+    const bool isKeycap = static_cast<bool> (button.getProperties().getWithDefault ("consoleKeycap", false));
+
+    if (isKeycap)
+    {
+        const bool lit = toggled || isDown;
+        g.setColour (lit ? juce::Colour (0xff16292d) : (isHighlighted ? juce::Colour (0xff1d2733) : juce::Colour (0xff121820)));
+        g.fillRoundedRectangle (area, 3.5f);
+        g.setColour (lit ? juce::Colour (0xff4ee0b8) : (isHighlighted ? juce::Colour (0xff566b82) : juce::Colour (0xff313f50)));
+        g.drawRoundedRectangle (area, 3.5f, lit ? 1.25f : 0.85f);
+
+        const float ledW = std::min (area.getWidth() * 0.56f, 24.0f);
+        const juce::Rectangle<float> ledBar (area.getCentreX() - ledW * 0.5f, area.getY() + 2.0f, ledW, 1.9f);
+        if (lit)
+        {
+            g.setColour (juce::Colour (0xff4ee0b8).withAlpha (0.34f));
+            g.fillRoundedRectangle (ledBar.expanded (1.8f, 0.9f), 1.4f);
+            g.setColour (juce::Colour (0xff78f5d2));
+        }
+        else
+        {
+            g.setColour (juce::Colour (0xff263240));
+        }
+        g.fillRoundedRectangle (ledBar, 1.0f);
+        return;
+    }
+
     const bool isMint = static_cast<bool> (button.getProperties().getWithDefault ("mintAccent", false));
     const juce::Colour onCol  = isMint ? juce::Colour (0xff3ec9a7) : juce::Colour (0xff4ea8de);
     const juce::Colour rimCol = isMint ? juce::Colour (0xff5fe3c0) : juce::Colour (0xff6b8099);
@@ -1354,6 +1380,7 @@ MotionAnimatorPad::MotionAnimatorPad (ShangriLiveStudioProcessor& proc)
     pMotionMirror = proc.apvts.getRawParameterValue ("motionMirror");
     pMotionDepthX = proc.apvts.getRawParameterValue ("motionDepthX");
     pMotionDepthY = proc.apvts.getRawParameterValue ("motionDepthY");
+    pMotionStart  = proc.apvts.getRawParameterValue ("motionStart");
     pRoom         = proc.apvts.getRawParameterValue ("room");
     pMode         = proc.apvts.getRawParameterValue ("mode");
 
@@ -1403,25 +1430,44 @@ void MotionAnimatorPad::timerCallback()
     if (! isShowing())
         return;
 
-    const int  shapeIdx  = pMotionShape  != nullptr ? std::clamp (static_cast<int> (pMotionShape->load (std::memory_order_relaxed)), 0, 12) : 7;
-    const int  modeIdx   = pMotionMode   != nullptr ? std::clamp (static_cast<int> (pMotionMode->load (std::memory_order_relaxed)), 0, 1)   : 0;
-    const int  mirrorIdx = pMotionMirror != nullptr ? std::clamp (static_cast<int> (pMotionMirror->load (std::memory_order_relaxed)), 0, 2) : 1;
-    const int  roomIdx   = pRoom         != nullptr ? std::clamp (static_cast<int> (pRoom->load (std::memory_order_relaxed)), 0, 2)         : 0;
-    const float dX       = pMotionDepthX != nullptr ? pMotionDepthX->load (std::memory_order_relaxed) : 0.65f;
-    const float dY       = pMotionDepthY != nullptr ? pMotionDepthY->load (std::memory_order_relaxed) : 0.55f;
-    const bool active    = processor.isMotionAnimatorActive();
-    const float phNow    = processor.getMotionPhase();
+    const int   shapeIdx  = pMotionShape  != nullptr ? std::clamp (static_cast<int> (pMotionShape->load (std::memory_order_relaxed)), 0, 12) : 7;
+    const int   modeIdx   = pMotionMode   != nullptr ? std::clamp (static_cast<int> (pMotionMode->load (std::memory_order_relaxed)), 0, 1)   : 0;
+    const int   mirrorIdx = pMotionMirror != nullptr ? std::clamp (static_cast<int> (pMotionMirror->load (std::memory_order_relaxed)), 0, 2) : 1;
+    const int   roomIdx   = pRoom         != nullptr ? std::clamp (static_cast<int> (pRoom->load (std::memory_order_relaxed)), 0, 2)         : 0;
+    const int   plugMode  = pMode         != nullptr ? static_cast<int> (pMode->load (std::memory_order_relaxed)) : 1;
+    const float dX        = pMotionDepthX != nullptr ? pMotionDepthX->load (std::memory_order_relaxed) : 0.65f;
+    const float dY        = pMotionDepthY != nullptr ? pMotionDepthY->load (std::memory_order_relaxed) : 0.55f;
+    const float startDeg  = pMotionStart  != nullptr ? pMotionStart->load  (std::memory_order_relaxed) : 0.0f;
+    const bool  active    = processor.isMotionAnimatorActive();
+    const float phNow     = processor.getMotionPhase();
 
     std::uint8_t micMask = 0;
+    bool micsChanged = false;
+    std::array<float, 4> curMicX {}, curMicY {}, curMicG {};
+
     for (size_t i = 0; i < 4; ++i)
+    {
         if (pMotionMic[i] != nullptr && pMotionMic[i]->load (std::memory_order_relaxed) >= 0.5f)
             micMask |= static_cast<std::uint8_t> (1u << i);
 
+        curMicX[i] = pMicX[i]    != nullptr ? pMicX[i]->load    (std::memory_order_relaxed) : 0.0f;
+        curMicY[i] = pMicY[i]    != nullptr ? pMicY[i]->load    (std::memory_order_relaxed) : 0.5f;
+        curMicG[i] = pMicGain[i] != nullptr ? pMicGain[i]->load (std::memory_order_relaxed) : 0.0f;
+
+        if (std::abs (curMicX[i] - lastMicX[i]) > 0.0005f
+            || std::abs (curMicY[i] - lastMicY[i]) > 0.0005f
+            || std::abs (curMicG[i] - lastMicGain[i]) > 0.002f)
+        {
+            micsChanged = true;
+        }
+    }
+
     setMouseCursor (shapeIdx == 12 ? juce::MouseCursor::CrosshairCursor : juce::MouseCursor::NormalCursor);
 
+    const bool startChanged  = std::abs (startDeg - lastStartDeg) > 0.1f;
     const bool configChanged = (shapeIdx != lastShape) || (modeIdx != lastMode)
                             || (mirrorIdx != lastMirror) || (micMask != lastMicMask)
-                            || (active != lastActive);
+                            || (active != lastActive) || startChanged;
 
     if (configChanged)
         clearAllTrails();
@@ -1446,21 +1492,26 @@ void MotionAnimatorPad::timerCallback()
         }
     }
 
-    const bool changed = configChanged || (roomIdx != lastRoom)
+    const bool changed = configChanged || micsChanged || (roomIdx != lastRoom) || (plugMode != lastPlugMode)
                       || std::abs (dX - lastDepthX) > 0.002f || std::abs (dY - lastDepthY) > 0.002f
                       || (active && std::abs (phNow - lastPhase) > 0.001f);
 
     if (changed)
     {
-        lastShape   = shapeIdx;
-        lastMode    = modeIdx;
-        lastMirror  = mirrorIdx;
-        lastRoom    = roomIdx;
-        lastMicMask = micMask;
-        lastActive  = active;
-        lastPhase   = phNow;
-        lastDepthX  = dX;
-        lastDepthY  = dY;
+        lastShape    = shapeIdx;
+        lastMode     = modeIdx;
+        lastMirror   = mirrorIdx;
+        lastRoom     = roomIdx;
+        lastPlugMode = plugMode;
+        lastMicMask  = micMask;
+        lastActive   = active;
+        lastPhase    = phNow;
+        lastDepthX   = dX;
+        lastDepthY   = dY;
+        lastStartDeg = startDeg;
+        lastMicX     = curMicX;
+        lastMicY     = curMicY;
+        lastMicGain  = curMicG;
         repaint();
     }
 }
@@ -1477,28 +1528,81 @@ void MotionAnimatorPad::mouseDown (const juce::MouseEvent& e)
             p->endChangeGesture();
         }
     }
+
     clearAllTrails();
     isDrawing = true;
     rawDrawPts.clear();
-    rawDrawPts.push_back (trapToShapeNorm (e.position));
+
+    const auto pt = trapToShapeNorm (e.position);
+    rawDrawPts.push_back (pt);
+    smoothDrawPos = pt;
+    hasSmoothPos = true;
+    usedStraightLines = e.mods.isShiftDown();
+    shiftStraightActive = e.mods.isShiftDown();
+    straightAnchor = pt;
+    straightPreview = pt;
     repaint();
 }
 
 void MotionAnimatorPad::mouseDrag (const juce::MouseEvent& e)
 {
     if (! isDrawing) return;
-    const auto pt = trapToShapeNorm (e.position);
-    if (rawDrawPts.empty() || rawDrawPts.back().getDistanceFrom (pt) > 0.025f)
+
+    const auto rawPt = trapToShapeNorm (e.position);
+    const bool shiftDown = e.mods.isShiftDown();
+
+    if (shiftDown)
     {
-        rawDrawPts.push_back (pt);
+        if (! shiftStraightActive)
+        {
+            shiftStraightActive = true;
+            usedStraightLines = true;
+            straightAnchor = rawDrawPts.empty() ? rawPt : rawDrawPts.back();
+        }
+        straightPreview = rawPt;
         repaint();
+        return;
+    }
+
+    if (shiftStraightActive)
+    {
+        // Al soltar Shift, fija la linea recta dibujada y continua en modo curva suave
+        if (rawDrawPts.empty() || rawDrawPts.back().getDistanceFrom (straightPreview) > 0.02f)
+            rawDrawPts.push_back (straightPreview);
+        smoothDrawPos = straightPreview;
+        shiftStraightActive = false;
+    }
+
+    // Estabilizador tipo "cuerda" (lazy-mouse): filtra el temblor de la mano para trazos suaves y fluidos
+    if (! hasSmoothPos)
+    {
+        smoothDrawPos = rawPt;
+        hasSmoothPos = true;
+    }
+
+    const float pullDist = smoothDrawPos.getDistanceFrom (rawPt);
+    if (pullDist > 0.042f)
+    {
+        smoothDrawPos = smoothDrawPos + (rawPt - smoothDrawPos) * 0.48f;
+        if (rawDrawPts.empty() || rawDrawPts.back().getDistanceFrom (smoothDrawPos) > 0.045f)
+        {
+            rawDrawPts.push_back (smoothDrawPos);
+            repaint();
+        }
     }
 }
 
 void MotionAnimatorPad::mouseUp (const juce::MouseEvent&)
 {
     if (! isDrawing) return;
+    if (shiftStraightActive)
+    {
+        if (rawDrawPts.empty() || rawDrawPts.back().getDistanceFrom (straightPreview) > 0.02f)
+            rawDrawPts.push_back (straightPreview);
+        shiftStraightActive = false;
+    }
     isDrawing = false;
+    hasSmoothPos = false;
     commitDrawnCurve();
     clearAllTrails();
     repaint();
@@ -1506,7 +1610,7 @@ void MotionAnimatorPad::mouseUp (const juce::MouseEvent&)
 
 void MotionAnimatorPad::commitDrawnCurve()
 {
-    if (rawDrawPts.size() < 3) return;
+    if (rawDrawPts.size() < 2) return;
 
     std::vector<juce::Point<float>> closed = rawDrawPts;
     if (closed.front().getDistanceFrom (closed.back()) > 0.08f)
@@ -1532,7 +1636,9 @@ void MotionAnimatorPad::commitDrawnCurve()
         ys[static_cast<size_t> (k)] = closed[seg].y + (closed[seg + 1].y - closed[seg].y) * f;
     }
 
-    for (int pass = 0; pass < 2; ++pass)
+    // Suavizado circular adaptativo: 1 pasada si uso Shift (preserva esquinas rectas), 5 pasadas en curva libre
+    const int numPasses = usedStraightLines ? 1 : 5;
+    for (int pass = 0; pass < numPasses; ++pass)
     {
         auto sx = xs;
         auto sy = ys;
@@ -1620,21 +1726,34 @@ void MotionAnimatorPad::paint (juce::Graphics& g)
     g.drawText ("R", juce::Rectangle<float> (pBR.x - 13.0f, pBR.y - 1.0f, 12.0f, 9.0f), juce::Justification::centredRight);
 
     // 2. Trayectorias exactas proyectadas dentro del trapezoide (o trazo libre mientras dibuja)
-    if (isDrawing && rawDrawPts.size() >= 2)
+    if (isDrawing)
     {
-        juce::Path drawPath;
-        for (size_t i = 0; i < rawDrawPts.size(); ++i)
+        if (rawDrawPts.size() >= 2)
         {
-            const auto pt = stageRectToTrap (rawDrawPts[i].x, (rawDrawPts[i].y + 1.0f) * 0.5f, inner);
-            if (i == 0) drawPath.startNewSubPath (pt);
-            else        drawPath.lineTo (pt);
+            juce::Path drawPath;
+            for (size_t i = 0; i < rawDrawPts.size(); ++i)
+            {
+                const auto pt = stageRectToTrap (rawDrawPts[i].x, (rawDrawPts[i].y + 1.0f) * 0.5f, inner);
+                if (i == 0) drawPath.startNewSubPath (pt);
+                else        drawPath.lineTo (pt);
+            }
+            g.setColour (juce::Colour (0xff4ee0b8));
+            g.strokePath (drawPath, juce::PathStrokeType (1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
-        g.setColour (juce::Colour (0xff4ee0b8));
-        g.strokePath (drawPath, juce::PathStrokeType (1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        if (shiftStraightActive)
+        {
+            const auto pA = stageRectToTrap (straightAnchor.x,  (straightAnchor.y  + 1.0f) * 0.5f, inner);
+            const auto pB = stageRectToTrap (straightPreview.x, (straightPreview.y + 1.0f) * 0.5f, inner);
+            float dash[2] = { 4.0f, 3.0f };
+            g.setColour (juce::Colour (0xff9ef7df));
+            g.drawDashedLine (juce::Line<float> (pA, pB), dash, 2, 1.5f);
+            g.fillEllipse (pA.x - 3.0f, pA.y - 3.0f, 6.0f, 6.0f);
+            g.fillEllipse (pB.x - 3.0f, pB.y - 3.0f, 6.0f, 6.0f);
+        }
     }
     else
     {
-        // En modo STAGE con figuras 2D todos los mics comparten 1 sola orbita limpia; en LOCAL o lineas 1D dibuja la de cada mic activo
         const bool singleStageOrbit = (mModeIdx == 1 && shapeIdx != 3 && shapeIdx != 4);
         bool drewStageOrbit = false;
 
@@ -1669,9 +1788,34 @@ void MotionAnimatorPad::paint (juce::Graphics& g)
 
             if (singleStageOrbit) drewStageOrbit = true;
         }
+
+        // Marcadores de punto de inicio (START 0..360°) sobre el loop para cada mic activo!
+        for (int s = 0; s < 4; ++s)
+        {
+            const auto u = static_cast<size_t> (s);
+            if (plugMode == 0 && s == 0) continue;
+            const bool isMicAnim = (pMotionMic[u] != nullptr) && (pMotionMic[u]->load (std::memory_order_relaxed) >= 0.5f);
+            if (! isMicAnim) continue;
+
+            float sx = 0.0f, sy = 0.5f;
+            processor.computeMotionTargetForStand (s, 0.0f, sx, sy);
+            const auto stPt = stageRectToTrap (sx, sy, inner);
+            constexpr float dR = 3.8f;
+            juce::Path diamond;
+            diamond.startNewSubPath (stPt.x,      stPt.y - dR);
+            diamond.lineTo          (stPt.x + dR, stPt.y);
+            diamond.lineTo          (stPt.x,      stPt.y + dR);
+            diamond.lineTo          (stPt.x - dR, stPt.y);
+            diamond.closeSubPath();
+
+            g.setColour (juce::Colour (0xff091217));
+            g.fillPath (diamond);
+            g.setColour (juce::Colour (0xff78f5d2).withAlpha (mOn ? 0.92f : 0.72f));
+            g.strokePath (diamond, juce::PathStrokeType (1.15f));
+        }
     }
 
-    // 3. Puntos numerados 1..4 en tiempo real (estela corta para los activos, punto tenue para los fijos)
+    // 3. Puntos numerados 1..4 en tiempo real (reflejan posicion real incluso con 360 MOTION en OFF!)
     static const std::array<juce::Colour, 4> standCols {
         juce::Colour (0xff64c2f5), // 1: CLOSE (Cyan)
         juce::Colour (0xfff2b45a), // 2: FOH   (Warm Gold)
@@ -1715,7 +1859,7 @@ void MotionAnimatorPad::paint (juce::Graphics& g)
             }
 
             const auto pt = stageRectToTrap (mx, my, inner);
-            const float r = isMicAnim ? 6.2f : 4.6f;
+            const float r = isMicAnim ? 6.2f : 5.0f;
 
             if (isMicAnim)
             {
@@ -1723,13 +1867,13 @@ void MotionAnimatorPad::paint (juce::Graphics& g)
                 g.fillEllipse (pt.x - r * 1.6f, pt.y - r * 1.6f, r * 3.2f, r * 3.2f);
             }
 
-            g.setColour (juce::Colour (0xff0b1118).withAlpha (isMicAnim ? 0.96f : 0.78f));
+            g.setColour (juce::Colour (0xff0b1118).withAlpha (isMicAnim ? 0.96f : 0.84f));
             g.fillEllipse (pt.x - r, pt.y - r, r * 2.0f, r * 2.0f);
-            g.setColour (col.withAlpha (isMicAnim ? 1.0f : 0.52f));
-            g.drawEllipse (pt.x - r, pt.y - r, r * 2.0f, r * 2.0f, isMicAnim ? 1.4f : 0.9f);
+            g.setColour (col.withAlpha (isMicAnim ? 1.0f : 0.72f));
+            g.drawEllipse (pt.x - r, pt.y - r, r * 2.0f, r * 2.0f, isMicAnim ? 1.4f : 1.0f);
 
-            g.setColour (isMicAnim ? juce::Colour (0xfff4fcff) : col.withAlpha (0.70f));
-            g.setFont (juce::Font (juce::FontOptions (isMicAnim ? 8.2f : 7.0f).withStyle ("Bold")));
+            g.setColour (isMicAnim ? juce::Colour (0xfff4fcff) : col.withAlpha (0.88f));
+            g.setFont (juce::Font (juce::FontOptions (isMicAnim ? 8.2f : 7.4f).withStyle ("Bold")));
             g.drawText (juce::String (s + 1), juce::Rectangle<float> (pt.x - r, pt.y - r, r * 2.0f, r * 2.0f), juce::Justification::centred);
         }
     }
@@ -1737,8 +1881,8 @@ void MotionAnimatorPad::paint (juce::Graphics& g)
     if (shapeIdx == 12 && ! isDrawing)
     {
         g.setColour (juce::Colour (0xff4ee0b8).withAlpha (0.82f));
-        g.setFont (juce::Font (juce::FontOptions (7.6f).withStyle ("Bold")));
-        g.drawText ("DRAW IN STAGE", area.reduced (6.0f, 3.0f).removeFromBottom (11.0f), juce::Justification::centred);
+        g.setFont (juce::Font (juce::FontOptions (7.3f).withStyle ("Bold")));
+        g.drawText ("DRAG: SMOOTH  |  SHIFT: STRAIGHT", area.reduced (6.0f, 3.0f).removeFromBottom (11.0f), juce::Justification::centred);
     }
 
     g.setColour (mOn ? juce::Colour (0xff4ee0b8).withAlpha (0.78f) : juce::Colour (0xff3b4d61));
@@ -2435,49 +2579,52 @@ void Live4MicStagePad::paint (juce::Graphics& g)
             drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, sourceIdx, monitorIdx, mainStereo, roomScale, stageAlpha);
         }
     }
-    else if (sourceIdx == 7) // Line / Direct
+    else if (sourceIdx == 7) // Line / Direct (proporcion compacta realista de caja DI)
     {
         if (assets->lineDirectImg.isValid())
         {
-            const float drawH  = area.getHeight() * 0.14f * roomScale;
+            const float drawH  = area.getHeight() * 0.068f * roomScale;
             const float aspect = static_cast<float> (assets->lineDirectImg.getWidth()) / std::max (1.0f, static_cast<float> (assets->lineDirectImg.getHeight()));
             const float drawW  = drawH * aspect;
-            g.setColour (juce::Colours::black.withAlpha (0.34f * stageAlpha));
-            g.fillEllipse (srcFloorX - drawW * 0.48f, srcFloorY - 3.5f, drawW * 0.96f, 7.0f);
+            const float yNudge = isStadium ? 3.0f : (isConcert ? 6.0f : 9.0f);
+            g.setColour (juce::Colours::black.withAlpha (0.40f * stageAlpha));
+            g.fillEllipse (srcFloorX - drawW * 0.48f, srcFloorY + yNudge - 4.5f, drawW * 0.96f, 6.5f);
             g.setOpacity (stageAlpha);
-            g.drawImage (assets->lineDirectImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, srcFloorY - drawH + 2.0f, drawW, drawH),
+            g.drawImage (assets->lineDirectImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, srcFloorY - drawH + yNudge, drawW, drawH),
                          juce::RectanglePlacement::stretchToFit);
             g.setOpacity (1.0f);
         }
         else
         {
-            drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, 7, monitorIdx, mainStereo, roomScale, stageAlpha);
+            drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, 7, monitorIdx, mainStereo, roomScale * 0.55f, stageAlpha);
         }
     }
-    else if (sourceIdx == 8) // FRFR Cab (1 cab en Mono, 2 gabinetes lado a lado en CLOSE STEREO!)
+    else if (sourceIdx == 8) // FRFR Cab (apoyado firme en tarima, proporcionado por recinto)
     {
         const bool isBass15 = (monitorIdx == 1);
         const auto& frfrImg = (isBass15 && assets->frfrBassImg.isValid()) ? assets->frfrBassImg
                             : (assets->frfrGuitarImg.isValid() ? assets->frfrGuitarImg : assets->frfrBassImg);
         if (frfrImg.isValid())
         {
-            const float drawH  = area.getHeight() * (isBass15 ? 0.25f : 0.21f) * roomScale;
-            const float aspect = static_cast<float> (frfrImg.getWidth()) / std::max (1.0f, static_cast<float> (frfrImg.getHeight()));
-            const float drawW  = drawH * aspect;
+            const float frfrScale = isStadium ? (roomScale * 0.96f) : (isConcert ? (roomScale * 0.84f) : (roomScale * 0.80f));
+            const float yNudge    = isStadium ? 3.0f : (isConcert ? 8.0f : 11.0f);
+            const float drawH     = area.getHeight() * (isBass15 ? 0.23f : 0.195f) * frfrScale;
+            const float aspect    = static_cast<float> (frfrImg.getWidth()) / std::max (1.0f, static_cast<float> (frfrImg.getHeight()));
+            const float drawW     = drawH * aspect;
 
             auto drawOneFrfr = [&] (float cxPos, float w, float h)
             {
-                g.setColour (juce::Colours::black.withAlpha (0.34f * stageAlpha));
-                g.fillEllipse (cxPos - w * 0.48f, srcFloorY - 3.5f, w * 0.96f, 7.5f);
+                g.setColour (juce::Colours::black.withAlpha (0.44f * stageAlpha));
+                g.fillEllipse (cxPos - w * 0.50f, srcFloorY + yNudge - 5.0f, w, 7.5f);
                 g.setOpacity (stageAlpha);
-                g.drawImage (frfrImg, juce::Rectangle<float> (cxPos - w * 0.5f, srcFloorY - h + 2.0f, w, h),
+                g.drawImage (frfrImg, juce::Rectangle<float> (cxPos - w * 0.5f, srcFloorY - h + yNudge, w, h),
                              juce::RectanglePlacement::stretchToFit);
                 g.setOpacity (1.0f);
             };
 
             if (mainStereo)
             {
-                const float gapX = drawW * 0.64f;
+                const float gapX = drawW * 0.62f;
                 drawOneFrfr (srcFloorX - gapX, drawW * 0.92f, drawH * 0.92f);
                 drawOneFrfr (srcFloorX + gapX, drawW * 0.92f, drawH * 0.92f);
             }
@@ -2491,18 +2638,19 @@ void Live4MicStagePad::paint (juce::Graphics& g)
             drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, 8, monitorIdx, mainStereo, roomScale, stageAlpha);
         }
     }
-    else if (sourceIdx == 9) // PA Line Array + Subs
+    else if (sourceIdx == 9) // PA Line Array + Subs (calzado exacto en Club, Concert Hall y Stadium)
     {
         if (assets->paLineArrayImg.isValid())
         {
-            const float paScale = isStadium ? 0.58f : (isConcert ? 0.80f : 0.88f);
-            const float drawH  = area.getHeight() * 0.52f * paScale;
-            const float aspect = static_cast<float> (assets->paLineArrayImg.getWidth()) / std::max (1.0f, static_cast<float> (assets->paLineArrayImg.getHeight()));
-            const float drawW  = drawH * aspect;
-            g.setColour (juce::Colours::black.withAlpha (0.36f * stageAlpha));
-            g.fillEllipse (srcFloorX - drawW * 0.34f, srcFloorY - 4.0f, drawW * 0.68f, 9.0f);
+            const float paScale = isStadium ? 0.58f : (isConcert ? 0.64f : 0.74f);
+            const float yNudge  = isStadium ? 4.0f : (isConcert ? 8.0f : 10.0f);
+            const float drawH   = area.getHeight() * 0.52f * paScale;
+            const float aspect  = static_cast<float> (assets->paLineArrayImg.getWidth()) / std::max (1.0f, static_cast<float> (assets->paLineArrayImg.getHeight()));
+            const float drawW   = drawH * aspect;
+            g.setColour (juce::Colours::black.withAlpha (0.42f * stageAlpha));
+            g.fillEllipse (srcFloorX - drawW * 0.34f, srcFloorY + yNudge - 5.5f, drawW * 0.68f, 9.0f);
             g.setOpacity (stageAlpha);
-            g.drawImage (assets->paLineArrayImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, srcFloorY - drawH + 4.0f, drawW, drawH),
+            g.drawImage (assets->paLineArrayImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, srcFloorY - drawH + yNudge, drawW, drawH),
                          juce::RectanglePlacement::stretchToFit);
             g.setOpacity (1.0f);
         }
@@ -2580,20 +2728,20 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         const float vh    = getStandVisualHeight (idx, sc);
         const float distM = AcousticEngine::computeStandDistanceMeters (roomIdx, mx, my);
         const bool isAnim = motionActive && (loadP (pMotionMic[uIdx]) >= 0.5f);
-        const float alpha = isAnim ? (stageAlpha * 0.68f) : stageAlpha;
+        const float alpha = isAnim ? (stageAlpha * 0.28f) : stageAlpha;
         const auto col    = isAnim ? juce::Colour (0xff4ee0b8) : cols[uIdx];
         const bool active = (idx == selectedStand || idx == hoveredStand) && roomIsOn;
 
         const float haloRx = (active ? 24.0f : 18.0f) * sc;
         const float haloRy = (active ? 8.0f  : 5.8f)  * sc;
 
-        g.setColour (juce::Colours::black.withAlpha ((isAnim ? 0.36f : 0.55f) * alpha));
+        g.setColour (juce::Colours::black.withAlpha ((isAnim ? 0.22f : 0.55f) * alpha));
         g.fillEllipse (base.x - 16.0f * sc, base.y - 4.0f * sc, 32.0f * sc, 9.0f * sc);
 
-        g.setColour (col.withAlpha ((active ? 0.28f : (isAnim ? 0.12f : 0.14f)) * alpha));
+        g.setColour (col.withAlpha ((active ? 0.28f : (isAnim ? 0.08f : 0.14f)) * alpha));
         g.fillEllipse (base.x - haloRx, base.y - haloRy, haloRx * 2.0f, haloRy * 2.0f);
-        g.setColour (col.withAlpha ((active ? 0.92f : (isAnim ? 0.48f : 0.58f)) * alpha));
-        g.drawEllipse (base.x - haloRx, base.y - haloRy, haloRx * 2.0f, haloRy * 2.0f, active ? 1.8f : 1.0f);
+        g.setColour (col.withAlpha ((active ? 0.90f : (isAnim ? 0.34f : 0.58f)) * alpha));
+        g.drawEllipse (base.x - haloRx, base.y - haloRy, haloRx * 2.0f, haloRy * 2.0f, active ? 1.7f : 1.0f);
 
         const auto& mImg = assets->micImgs[uIdx];
         float widthStretch = 1.0f;
@@ -2616,10 +2764,11 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         if (idx == 0 && mainStereo) tag += " ST";
         tag += " " + juce::String (distM, 1) + "m";
 
+        const float tagVis = isAnim ? (stageAlpha * 0.36f) : stageAlpha;
         const auto tagRect = getStandTagRect (idx, area);
-        g.setColour (juce::Colour (0xff0e1218).withAlpha (0.92f * stageAlpha));
+        g.setColour (juce::Colour (0xff0e1218).withAlpha (0.90f * tagVis));
         g.fillRoundedRectangle (tagRect, 3.0f);
-        g.setColour (col.withAlpha (active ? 1.0f : 0.90f * alpha));
+        g.setColour (col.withAlpha ((active ? 1.0f : 0.90f) * tagVis));
         g.drawRoundedRectangle (tagRect, 3.0f, active ? 1.4f : 0.85f);
         g.setFont (juce::Font (juce::FontOptions (8.3f).withStyle ("Bold")));
         g.drawText (tag, tagRect.toNearestInt(), juce::Justification::centred);
@@ -2843,13 +2992,13 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
         "09. 360 Stage - Butterfly Orbit (Full Trapezoid)",
         "10. 360 Stage - Doppler Fly-By (Stadium 65m)",
         "11. 360 FOH - Main Fixed + Shotguns Microshift",
-        "12. 360 FOH - Main Fixed + FOH Pair Breathing",
-        "13. 360 Stage - Left-Right Full Arena Pan",
-        "14. 360 Local - Floating Acoustic Comb Phaser",
+        "12. 360 FOH - Groove Room Breath (Start 0 deg)",
+        "13. 360 Stage - Beat Ping-Pong L->R (270 deg)",
+        "14. 360 Local - Backbeat Comb Phaser (90 deg)",
         "15. 360 Local - Variable Live Haas Widener",
         "16. 360 Stage - Clover 4-Leaf Hall Swirl",
         "17. 360 Stage - Star 5-Point Psych Keys",
-        "18. 360 Local - Push-Pull Doppler Synth (Club)",
+        "18. 360 Stage - Arena Reverse Swell (180 deg)",
         "19. Drums - Venue Club Punch (24m)",
         "20. Drums - Concert Hall Big Kit (34m)",
         "21. Drums - Stadium Massive Arena (65m)",
@@ -2958,13 +3107,20 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     addAndMakeVisible (chambersTabBtn);
     addAndMakeVisible (motionTabBtn);
 
-    // Controles 360° MOTION con estetica FOH menta tecnica
+    // Controles 360° MOTION con teclas oscuras hardware FOH + micro-LED menta
     motionOnBtn.getProperties().set ("mintAccent", true);
-    motionModeBtn.getProperties().set ("mintAccent", true);
-    motionMirrorBtn.getProperties().set ("mintAccent", true);
     motionRevBtn.getProperties().set ("mintAccent", true);
     motionRetrigBtn.getProperties().set ("mintAccent", true);
     motionSyncBtn.getProperties().set ("mintAccent", true);
+
+    auto styleKeycapBtn = [] (juce::TextButton& b)
+    {
+        b.getProperties().set ("consoleKeycap", true);
+        b.setColour (juce::TextButton::textColourOnId,  juce::Colour (0xffe8fff8));
+        b.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff9eb4cc));
+    };
+    styleKeycapBtn (motionModeBtn);
+    styleKeycapBtn (motionMirrorBtn);
 
     motionModeBtn.setClickingTogglesState (false);
     motionModeBtn.onClick = [this]
@@ -2997,7 +3153,7 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     for (auto* mb : { &motionMic1Btn, &motionMic2Btn, &motionMic3Btn, &motionMic4Btn })
     {
         mb->setClickingTogglesState (true);
-        mb->getProperties().set ("mintAccent", true);
+        styleKeycapBtn (*mb);
         addAndMakeVisible (*mb);
     }
     addAndMakeVisible (motionOnBtn);
@@ -3014,6 +3170,7 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
 
     setupKnob (motionDepthXSlider, motionDepthXLbl, "DEPTH X", LiveKnobStyle::MotionMint, 360);
     setupKnob (motionDepthYSlider, motionDepthYLbl, "DEPTH Y", LiveKnobStyle::MotionMint, 360);
+    setupKnob (motionStartSlider,  motionStartLbl,  "START",   LiveKnobStyle::MotionMint, 360);
 
     vuModeBtn.onClick = [this]
     {
@@ -3225,6 +3382,9 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     outGainAtt     = std::make_unique<SliderAtt> (v, "outputGain", outGainSlider);
     motionDepthXAtt = std::make_unique<SliderAtt> (v, "motionDepthX", motionDepthXSlider);
     motionDepthYAtt = std::make_unique<SliderAtt> (v, "motionDepthY", motionDepthYSlider);
+    motionStartAtt  = std::make_unique<SliderAtt> (v, "motionStart",  motionStartSlider);
+    motionStartSlider.textFromValueFunction = [] (double val) { return juce::String (static_cast<int> (std::round (val))) + juce::String::fromUTF8 ("\xC2\xB0"); };
+    motionStartSlider.updateText();
 
     updateSoloButtonsUI();
     updateEqFreqLabelsForModel (pEqType != nullptr ? static_cast<int> (pEqType->load (std::memory_order_relaxed)) : 0);
@@ -3489,6 +3649,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
     setParam ("motionRate", 4.0f);
     setParam ("motionDepthX", 0.65f);
     setParam ("motionDepthY", 0.55f);
+    setParam ("motionStart", 0.0f);
     setParam ("mode", 1.0f);
     setParam ("chainOrder", 0.0f);
     setParam ("phaseAlign", 1.0f);
@@ -3633,7 +3794,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setMics (0.0f, 0.46f, 0.96f, 0.0f, 0.56f, 0.44f, -0.66f, 0.80f, 0.30f, 0.66f, 0.80f, 0.30f);
             setParam ("motionOn", 1.0f); setParam ("motionMode", 1.0f); setParam ("motionShape", 1.0f); // STAGE Circle 360
             setParam ("motionMic1", 1.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 0.0f); setParam ("motionMic4", 0.0f);
-            setParam ("motionMirror", 0.0f); setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.95f); setParam ("motionDepthY", 0.92f);
+            setParam ("motionMirror", 0.0f); setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.95f); setParam ("motionDepthY", 0.92f); setParam ("motionStart", 270.0f);
             setParam ("chamberOn", 1.0f); setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.16f);
             break;
 
@@ -3648,32 +3809,32 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 0.0f); setParam ("eqHpf", 85.0f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.2f);
             break;
 
-        case 11: // 12. 360 FOH - Main Fixed + FOH Pair Breathing (STAGE depth sweep behind close mic!)
+        case 11: // 12. 360 FOH - Groove Room Breath (Start 0 deg: tight on Beat 1 -> blooms back on offbeat!)
             showMotionTab = true;
             setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("phaseAlign", 1.0f); setParam ("pairSpread", 1.24f); setParam ("roomAirTail", 0.48f);
-            setMics (0.0f, 0.14f, 1.00f, 0.0f, 0.50f, 0.48f, -0.68f, 0.80f, 0.16f, 0.68f, 0.80f, 0.16f);
+            setMics (0.0f, 0.14f, 1.00f, 0.0f, 0.50f, 0.46f, -0.68f, 0.80f, 0.28f, 0.68f, 0.80f, 0.28f);
             setParam ("motionOn", 1.0f); setParam ("motionMode", 1.0f); setParam ("motionShape", 3.0f); // STAGE F <-> B
-            setParam ("motionMic1", 0.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 0.0f); setParam ("motionMic4", 0.0f);
-            setParam ("motionMirror", 0.0f); setParam ("motionRate", 2.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.90f);
+            setParam ("motionMic1", 0.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 1.0f); setParam ("motionMic4", 1.0f);
+            setParam ("motionMirror", 1.0f); setParam ("motionRate", 4.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.90f); setParam ("motionStart", 0.0f);
             break;
 
-        case 12: // 13. 360 Stage - Left-Right Full Arena Pan (Clean Phase Safe)
+        case 12: // 13. 360 Stage - Beat Ping-Pong L->R (Start 270 deg: hard Left on Beat 1, hard Right on Beat 3!)
             showMotionTab = true;
             setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("phaseAlign", 1.0f);
             setMics (0.0f, 0.24f, 0.96f, 0.0f, 0.56f, 0.38f, -0.72f, 0.80f, 0.24f, 0.72f, 0.80f, 0.24f);
             setParam ("motionOn", 1.0f); setParam ("motionMode", 1.0f); setParam ("motionShape", 4.0f); // STAGE L <-> R
             setParam ("motionMic1", 1.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 0.0f); setParam ("motionMic4", 0.0f);
-            setParam ("motionMirror", 0.0f); setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.96f); setParam ("motionDepthY", 0.0f);
+            setParam ("motionMirror", 0.0f); setParam ("motionRate", 4.0f); setParam ("motionDepthX", 0.96f); setParam ("motionDepthY", 0.0f); setParam ("motionStart", 270.0f);
             break;
 
-        case 13: // 14. 360 Local - Floating Acoustic Comb Phaser (Main fixed, Mic 2 close sweeping F<->B)
+        case 13: // 14. 360 Local - Backbeat Comb Phaser (Start 90 deg, PHASE OFF + Polarity Inv, groove comb sweep!)
             showMotionTab = true;
             setParam ("source", 7.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("phaseAlign", 0.0f); setParam ("phaseInvert", 1.0f);
             setMics (0.0f, 0.10f, 0.92f, 0.04f, 0.16f, 0.76f, -0.50f, 0.58f, 0.0f, 0.50f, 0.58f, 0.0f);
             setParam ("motionOn", 1.0f); setParam ("motionMode", 0.0f); setParam ("motionShape", 3.0f); // LOCAL F <-> B
             setParam ("motionMic1", 0.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 0.0f); setParam ("motionMic4", 0.0f);
-            setParam ("motionMirror", 0.0f); setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.18f);
+            setParam ("motionMirror", 0.0f); setParam ("motionRate", 5.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.18f); setParam ("motionStart", 90.0f);
             break;
 
         case 14: // 15. 360 Local - Variable Live Haas Widener (Main L fixed, Shot R sweeping F<->B)
@@ -3707,15 +3868,16 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 1.0f); setParam ("consoleDrive", 0.28f);
             break;
 
-        case 17: // 18. 360 Local - Push-Pull Doppler Synth (Club Leslie-style L/R pitch swirl!)
+        case 17: // 18. 360 Stage - Arena Reverse Swell (Start 180 deg: rushes from back of Concert Hall forward!)
             showMotionTab = true;
-            setParam ("source", 7.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
-            setParam ("phaseAlign", 0.0f); setParam ("roomAirTail", 0.46f);
-            setMics (0.0f, 0.16f, 0.78f, 0.0f, 0.50f, 0.0f, -0.74f, 0.48f, 0.62f, 0.74f, 0.48f, 0.62f);
-            setParam ("motionOn", 1.0f); setParam ("motionMode", 0.0f); setParam ("motionShape", 3.0f); // LOCAL F <-> B
-            setParam ("motionMic1", 0.0f); setParam ("motionMic2", 0.0f); setParam ("motionMic3", 1.0f); setParam ("motionMic4", 1.0f);
-            setParam ("motionMirror", 2.0f); setParam ("motionRate", 5.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.34f);
-            setParam ("eqType", 1.0f); setParam ("consoleDrive", 0.24f);
+            setParam ("source", 7.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
+            setParam ("phaseAlign", 1.0f); setParam ("roomAirTail", 0.62f);
+            setMics (0.0f, 0.16f, 0.68f, 0.0f, 0.50f, 0.56f, -0.72f, 0.80f, 0.44f, 0.72f, 0.80f, 0.44f);
+            setParam ("motionOn", 1.0f); setParam ("motionMode", 1.0f); setParam ("motionShape", 3.0f); // STAGE F <-> B
+            setParam ("motionMic1", 0.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 1.0f); setParam ("motionMic4", 1.0f);
+            setParam ("motionMirror", 1.0f); setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.94f); setParam ("motionStart", 180.0f);
+            setParam ("chamberOn", 1.0f); setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.20f);
+            setParam ("eqType", 1.0f); setParam ("eqHighFreq", 4.0f); setParam ("eqHigh", 1.6f);
             break;
 
         // =====================================================================
@@ -4078,7 +4240,7 @@ void ShangriLiveStudioEditor::resized()
         &motionOnBtn, &motionModeBtn, &motionMic1Btn, &motionMic2Btn, &motionMic3Btn, &motionMic4Btn, &motionMirrorBtn,
         &motionPad, &motionShapeSelector,
         &motionRevBtn, &motionRetrigBtn, &motionSyncBtn, &motionRateBox,
-        &motionDepthXLbl, &motionDepthXSlider, &motionDepthYLbl, &motionDepthYSlider
+        &motionDepthXLbl, &motionDepthXSlider, &motionDepthYLbl, &motionDepthYSlider, &motionStartLbl, &motionStartSlider
     })
     {
         c->setVisible (showMotion);
@@ -4158,8 +4320,9 @@ void ShangriLiveStudioEditor::resized()
     motionRetrigBtn.setBounds     (1020, 418, 64,  21);
     motionSyncBtn.setBounds       (1088, 418, 58,  21);
     motionRateBox.setBounds       (1150, 418, 78,  21);
-    motionDepthXLbl.setBounds     (986,  446, 102, 13); motionDepthXSlider.setBounds (998,  460, 78, 86);
-    motionDepthYLbl.setBounds     (1108, 446, 102, 13); motionDepthYSlider.setBounds (1120, 460, 78, 86);
+    motionDepthXLbl.setBounds     (968,  446, 86, 13); motionDepthXSlider.setBounds (976,  460, 70, 84);
+    motionDepthYLbl.setBounds     (1055, 446, 86, 13); motionDepthYSlider.setBounds (1063, 460, 70, 84);
+    motionStartLbl.setBounds      (1142, 446, 86, 13); motionStartSlider.setBounds  (1150, 460, 70, 84);
 
     // FOH CONSOLE EQ (Hardware HPF + 3 Perillas Concentricas Dobles de 5 frecuencias — 0 Menus!)
     eqOnBtn.setBounds        (516, 573, 72,  21);
