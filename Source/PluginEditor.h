@@ -14,7 +14,7 @@ enum class LiveKnobStyle : int
     CompGraphite = 1,
     ChamberCyan  = 2,
     EqInnerSteel = 3,
-    MotionAmber  = 4
+    MotionMint   = 4
 };
 
 //==============================================================================
@@ -216,20 +216,35 @@ public:
 private:
     void timerCallback() override;
     void commitDrawnCurve();
-    juce::Point<float> padToNorm (juce::Point<float> pt) const noexcept;
-    juce::Point<float> normToPad (float nx, float ny, juce::Rectangle<float> inner) const noexcept;
+    void clearAllTrails() noexcept;
+    juce::Point<float> trapToShapeNorm (juce::Point<float> pt) const noexcept;
+    juce::Point<float> stageRectToTrap (float sx, float sy, juce::Rectangle<float> inner) const noexcept;
 
     ShangriLiveStudioProcessor& processor;
     std::atomic<float>* pMotionOn = nullptr;
+    std::atomic<float>* pMotionMode = nullptr;
     std::atomic<float>* pMotionShape = nullptr;
+    std::atomic<float>* pMotionMirror = nullptr;
+    std::atomic<float>* pMotionDepthX = nullptr;
+    std::atomic<float>* pMotionDepthY = nullptr;
+    std::atomic<float>* pRoom = nullptr;
+    std::atomic<float>* pMode = nullptr;
+    std::array<std::atomic<float>*, 4> pMotionMic {};
+    std::array<std::atomic<float>*, 4> pMicX {}, pMicY {}, pMicGain {};
 
-    static constexpr int TrailLen = 20;
-    std::array<juce::Point<float>, TrailLen> trail {};
-    int trailHead = 0;
-    int trailCount = 0;
-    float lastCurX = 0.0f, lastCurY = 0.0f;
+    static constexpr int TrailLen = 14;
+    std::array<std::array<juce::Point<float>, TrailLen>, 4> trails {};
+    std::array<int, 4> trailHead {};
+    std::array<int, 4> trailCount {};
+
+    float lastPhase = -1.0f;
     int lastShape = -1;
+    int lastMode = -1;
+    int lastMirror = -1;
+    int lastRoom = -1;
     bool lastActive = false;
+    std::uint8_t lastMicMask = 0;
+    float lastDepthX = -1.0f, lastDepthY = -1.0f;
 
     bool isDrawing = false;
     std::vector<juce::Point<float>> rawDrawPts;
@@ -309,7 +324,7 @@ private:
     struct VisualSnapshot
     {
         bool roomOn = true, phaseSafe = true, mainStereo = false, motionOn = false;
-        int modeIdx = 1, roomIdx = 0, wallsLive = 1, sourceIdx = 0, monitorIdx = 2, motionShape = 7;
+        int modeIdx = 1, roomIdx = 0, wallsLive = 1, sourceIdx = 0, monitorIdx = 2;
         std::uint8_t soloMask = 0;
         float pairSpread = 1.0f;
         std::array<float, 4> x {}, y {}, g {};
@@ -319,7 +334,7 @@ private:
             if (roomOn != o.roomOn || phaseSafe != o.phaseSafe || mainStereo != o.mainStereo
                 || motionOn != o.motionOn || modeIdx != o.modeIdx || roomIdx != o.roomIdx
                 || wallsLive != o.wallsLive || sourceIdx != o.sourceIdx || monitorIdx != o.monitorIdx
-                || motionShape != o.motionShape || soloMask != o.soloMask
+                || soloMask != o.soloMask
                 || std::abs (pairSpread - o.pairSpread) > 0.001f)
                 return true;
 
@@ -367,12 +382,7 @@ private:
     std::atomic<float>* pSource = nullptr;
     std::atomic<float>* pMonitorType = nullptr;
     std::atomic<float>* pPairSpread = nullptr;
-    std::atomic<float>* pMotionOn = nullptr;
-    std::atomic<float>* pMotionShape = nullptr;
     std::array<std::atomic<float>*, 4> pMotionMic {};
-    std::atomic<float>* pMotionMirror = nullptr;
-    std::atomic<float>* pMotionDepthX = nullptr;
-    std::atomic<float>* pMotionDepthY = nullptr;
     std::array<std::atomic<float>*, 4> pMicX {}, pMicY {}, pMicGain {};
 
     VisualSnapshot lastSnapshot;
@@ -409,6 +419,8 @@ private:
     void updateEqFreqLabelsForModel (int eqModelIdx);
     void updateMonitorBoxForSource (int sourceIdx);
     void updateMotionRateLabels (bool syncOn);
+    void updateMotionModeUI (int modeIdx);
+    void updateMotionMirrorUI (int mirrorIdx);
     void setRightPanelTab (int tabIdx);
     void updateModeVisuals (int modeIdx);
     void endLinkedShotgunGesture();
@@ -428,6 +440,8 @@ private:
     std::atomic<float>* pEqType = nullptr;
     std::atomic<float>* pChamberOn = nullptr;
     std::atomic<float>* pMotionOn = nullptr;
+    std::atomic<float>* pMotionMode = nullptr;
+    std::atomic<float>* pMotionMirror = nullptr;
     std::atomic<float>* pMotionSync = nullptr;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
@@ -443,6 +457,8 @@ private:
     int lastSourceForMonIdx = -1;
     bool lastHqBtnState = true;
     bool lastMotionSyncState = true;
+    int  lastMotionModeIdx = -1;
+    int  lastMotionMirrorIdx = -1;
     juce::String lastIrName;
 
     juce::Label presetLbl;
@@ -475,12 +491,13 @@ private:
 
     // Pestanas panel derecho (ECHO CHAMBERS <-> 360° MOTION)
     LivePanelTabButton chambersTabBtn { "ECHO CHAMBERS", juce::Colour (0xff5cb8ed) };
-    LivePanelTabButton motionTabBtn   { "360 MOTION",    juce::Colour (0xfff2994a) };
+    LivePanelTabButton motionTabBtn   { "360 MOTION",    juce::Colour (0xff4ee0b8) };
 
     // Controles de la pestana 360° MOTION
     juce::ToggleButton motionOnBtn     { "ON" };
+    juce::TextButton   motionModeBtn   { "LOCAL" };
     juce::TextButton   motionMic1Btn   { "1" }, motionMic2Btn { "2" }, motionMic3Btn { "3" }, motionMic4Btn { "4" };
-    juce::ToggleButton motionMirrorBtn { "MIRROR" };
+    juce::TextButton   motionMirrorBtn { "MIR: X" };
     MotionAnimatorPad   motionPad;
     MotionShapeSelector motionShapeSelector;
     juce::ToggleButton motionRevBtn    { "REV" };
@@ -520,7 +537,7 @@ private:
     std::unique_ptr<ButtonAtt> phaseAlignAtt, phaseInvAtt, hqModeAtt, liveFxAtt, roomDeMudAtt, mainStereoAtt, roomOnAtt, chamberOnAtt;
     std::unique_ptr<ButtonAtt> eqOnAtt, compOnAtt, compScLinkAtt, compScFiltAtt, parCompOnAtt;
     std::unique_ptr<ButtonAtt> motionOnAtt, motionMic1Att, motionMic2Att, motionMic3Att, motionMic4Att;
-    std::unique_ptr<ButtonAtt> motionMirrorAtt, motionRevAtt, motionRetrigAtt, motionSyncAtt;
+    std::unique_ptr<ButtonAtt> motionRevAtt, motionRetrigAtt, motionSyncAtt;
     std::unique_ptr<ComboAtt>  modeAtt, chainAtt, liveFxModeAtt, liveFxToneAtt, sourceAtt, monitorAtt, roomAtt, wallsAtt, eqTubeAtt, chamberAtt;
     std::unique_ptr<ComboAtt>  eqTypeAtt, compAtt, parRouteAtt, motionRateAtt;
     std::unique_ptr<SliderAtt> liveFxTimeAtt, liveFxMixAtt, inGainAtt, driveAtt;
