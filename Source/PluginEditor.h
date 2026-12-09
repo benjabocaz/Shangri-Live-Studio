@@ -5,18 +5,28 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <utility>
+#include <vector>
+
+enum class LiveKnobStyle : int
+{
+    BrushedSteel = 0,
+    CompGraphite = 1,
+    ChamberCyan  = 2,
+    EqInnerSteel = 3,
+    MotionAmber  = 4
+};
 
 //==============================================================================
 // Cache compartido en RAM (1 sola copia para todas las instancias abiertas):
-// Imagenes base, perillas titanio 2x, caratulas VU FOH 2x, fondo chasis 2x
+// Imagenes base, perillas 2x por zona, caratulas VU FOH 2x, fondo chasis 2x
 // y fondos de las 3 salas (Venue / Concert Hall / Stadium) en Retina 2x.
-// Se libera 100% automaticamente al cerrar el ultimo editor abierto.
 //==============================================================================
 struct SharedLiveAssets
 {
     SharedLiveAssets();
 
-    const juce::Image& getOrCreateKnobCapCache (int diameterPx);
+    const juce::Image& getOrCreateKnobCapCache (int diameterPx, LiveKnobStyle style = LiveKnobStyle::BrushedSteel);
     const juce::Image& getOrCreateVuFaceplate (int width, int height, bool showGR);
     const juce::Image& getOrCreateEditorBg (int width, int height, bool stageExpanded);
     const juce::Image& getOrCreateStageRoomBg (int roomIdx, int width, int height);
@@ -25,10 +35,14 @@ struct SharedLiveAssets
     juce::Image neonTitleImg;
     juce::Image venueImg, concertImg, stadiumImg;
     std::array<juce::Image, 7> sourceImgs;
+    juce::Image paLineArrayImg;
+    juce::Image frfrGuitarImg;
+    juce::Image frfrBassImg;
+    juce::Image lineDirectImg;
     std::array<juce::Image, 4> micImgs; // 0: Stage Close, 1: FOH Pair, 2: Shotgun L, 3: Shotgun R
 
 private:
-    std::map<int, juce::Image> knobCapCache;
+    std::map<std::pair<int, int>, juce::Image> knobCapCache;
 
     juce::Image vuFaceOut, vuFaceGr;
     int vuOutW = 0, vuOutH = 0;
@@ -43,8 +57,7 @@ private:
 };
 
 //==============================================================================
-// TouringMetalLookAndFeel (Aluminio Cepillado + Titanio + Acentos Cyan/Plata)
-// Perillas compartidas en RAM Retina 2x — 0% duplicacion y minimo costo GPU
+// TouringMetalLookAndFeel (Aluminio Cepillado + Grafito + Cyan FOH + Ambar 360)
 //==============================================================================
 class TouringMetalLookAndFeel : public juce::LookAndFeel_V4
 {
@@ -83,6 +96,168 @@ public:
 };
 
 //==============================================================================
+// LivePanelTabButton (Pestana de rack con mini LED de estado activo independiente)
+//==============================================================================
+class LivePanelTabButton : public juce::Button
+{
+public:
+    LivePanelTabButton (const juce::String& name, juce::Colour accentCol)
+        : juce::Button (name), accent (accentCol)
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+
+    void setSelected (bool sel) { if (selected != sel) { selected = sel; repaint(); } }
+    void setModuleActive (bool act) { if (moduleActive != act) { moduleActive = act; repaint(); } }
+
+    void paintButton (juce::Graphics& g, bool isMouseOverButton, bool) override;
+
+private:
+    juce::Colour accent;
+    bool selected = false;
+    bool moduleActive = false;
+};
+
+//==============================================================================
+// LiveAnalogHpfKnob (Hardware HPF FOH en acero cepillado con serigrafia 420px)
+//==============================================================================
+class LiveAnalogHpfKnob : public juce::Component
+{
+public:
+    explicit LiveAnalogHpfKnob (juce::AudioProcessorValueTreeState& apvtsRef);
+
+    void paint (juce::Graphics& g) override;
+    void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDrag (const juce::MouseEvent& e) override;
+    void mouseUp (const juce::MouseEvent& e) override;
+    void mouseDoubleClick (const juce::MouseEvent& e) override;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    void mouseMove (const juce::MouseEvent& e) override;
+    void mouseExit (const juce::MouseEvent& e) override;
+
+private:
+    float valueToAngle (float hz) const noexcept;
+
+    juce::SharedResourcePointer<SharedLiveAssets> assets;
+    std::unique_ptr<juce::ParameterAttachment> hpfAtt;
+    float currentHz = 20.0f;
+    float dragStartHz = 20.0f;
+    float dragStartY = 0.0f;
+    bool isDragging = false;
+    bool isHovered = false;
+};
+
+//==============================================================================
+// LiveDualConcentricEqKnob (Perilla Concentrica Doble FOH — 0 Menus!)
+// - Anillo exterior grafito estriado: 5 frecuencias autenticas por consola
+// - Centro acero cepillado: ganancia (-12..+12 dB) con peso tactil (420 px)
+//==============================================================================
+class LiveDualConcentricEqKnob : public juce::Component
+{
+public:
+    LiveDualConcentricEqKnob (juce::AudioProcessorValueTreeState& apvtsRef,
+                              const juce::String& titleText,
+                              const juce::String& unitText,
+                              const juce::String& gainParamId,
+                              const juce::String& freqParamId,
+                              const juce::StringArray& freqLabelsList);
+
+    void setFreqLabels (const juce::StringArray& newLabels);
+
+    void paint (juce::Graphics& g) override;
+    void mouseMove (const juce::MouseEvent& e) override;
+    void mouseExit (const juce::MouseEvent& e) override;
+    void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDrag (const juce::MouseEvent& e) override;
+    void mouseUp (const juce::MouseEvent& e) override;
+    void mouseDoubleClick (const juce::MouseEvent& e) override;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+
+private:
+    enum class DragTarget { None, InnerGain, OuterFreq };
+
+    juce::Point<float> getDialCentre() const noexcept;
+    float getOuterRadius() const noexcept;
+    float getInnerRadius() const noexcept;
+    float freqIndexToAngle (int idx) const noexcept;
+    int findClickedFreqLabel (juce::Point<float> pt) const noexcept;
+
+    juce::SharedResourcePointer<SharedLiveAssets> assets;
+    juce::String title, unitLabel;
+    juce::StringArray freqLabels;
+
+    std::unique_ptr<juce::ParameterAttachment> gainAtt;
+    std::unique_ptr<juce::ParameterAttachment> freqAtt;
+
+    float gainDb = 0.0f;
+    int freqIdx = 0;
+
+    DragTarget dragTarget = DragTarget::None;
+    DragTarget hoverTarget = DragTarget::None;
+    float dragStartY = 0.0f;
+    float dragStartX = 0.0f;
+    float dragStartGain = 0.0f;
+    int dragStartFreq = 0;
+};
+
+//==============================================================================
+// MotionAnimatorPad (Visor 2D estilo Massive X + Dibujo Libre Custom Draw)
+//==============================================================================
+class MotionAnimatorPad : public juce::Component, private juce::Timer
+{
+public:
+    explicit MotionAnimatorPad (ShangriLiveStudioProcessor& proc);
+
+    void paint (juce::Graphics& g) override;
+    void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDrag (const juce::MouseEvent& e) override;
+    void mouseUp (const juce::MouseEvent& e) override;
+
+private:
+    void timerCallback() override;
+    void commitDrawnCurve();
+    juce::Point<float> padToNorm (juce::Point<float> pt) const noexcept;
+    juce::Point<float> normToPad (float nx, float ny, juce::Rectangle<float> inner) const noexcept;
+
+    ShangriLiveStudioProcessor& processor;
+    std::atomic<float>* pMotionOn = nullptr;
+    std::atomic<float>* pMotionShape = nullptr;
+
+    static constexpr int TrailLen = 20;
+    std::array<juce::Point<float>, TrailLen> trail {};
+    int trailHead = 0;
+    int trailCount = 0;
+    float lastCurX = 0.0f, lastCurY = 0.0f;
+    int lastShape = -1;
+    bool lastActive = false;
+
+    bool isDrawing = false;
+    std::vector<juce::Point<float>> rawDrawPts;
+};
+
+//==============================================================================
+// MotionShapeSelector (Grilla Retina de 12 figuras vectoriales + CUSTOM DRAW)
+//==============================================================================
+class MotionShapeSelector : public juce::Component
+{
+public:
+    explicit MotionShapeSelector (juce::AudioProcessorValueTreeState& apvtsRef);
+
+    void paint (juce::Graphics& g) override;
+    void mouseMove (const juce::MouseEvent& e) override;
+    void mouseExit (const juce::MouseEvent& e) override;
+    void mouseDown (const juce::MouseEvent& e) override;
+
+private:
+    juce::Rectangle<float> getCellRect (int idx) const noexcept;
+    int hitTestCell (juce::Point<float> pt) const noexcept;
+
+    std::unique_ptr<juce::ParameterAttachment> shapeAtt;
+    int selectedShape = 7;
+    int hoveredShape = -1;
+};
+
+//==============================================================================
 // AnalogVuMeter (Caratula FOH 2x pre-renderizada compartida + pausa isShowing())
 //==============================================================================
 class AnalogVuMeter : public juce::Component, private juce::Timer
@@ -104,8 +279,7 @@ private:
 };
 
 //==============================================================================
-// Live4MicStagePad (Opaco + Punteros cacheados + 15 Hz + pausa isShowing()
-// + Fondos de sala 2x compartidos en SharedLiveAssets)
+// Live4MicStagePad (Opaco + Punteros cacheados + 15 Hz + Estela 360° Motion)
 //==============================================================================
 class Live4MicStagePad : public juce::Component, private juce::Timer
 {
@@ -134,8 +308,8 @@ public:
 private:
     struct VisualSnapshot
     {
-        bool roomOn = true, phaseSafe = true, mainStereo = false;
-        int modeIdx = 1, roomIdx = 0, wallsLive = 1, sourceIdx = 0, monitorIdx = 2;
+        bool roomOn = true, phaseSafe = true, mainStereo = false, motionOn = false;
+        int modeIdx = 1, roomIdx = 0, wallsLive = 1, sourceIdx = 0, monitorIdx = 2, motionShape = 7;
         std::uint8_t soloMask = 0;
         float pairSpread = 1.0f;
         std::array<float, 4> x {}, y {}, g {};
@@ -143,8 +317,9 @@ private:
         bool differsFrom (const VisualSnapshot& o) const noexcept
         {
             if (roomOn != o.roomOn || phaseSafe != o.phaseSafe || mainStereo != o.mainStereo
-                || modeIdx != o.modeIdx || roomIdx != o.roomIdx || wallsLive != o.wallsLive
-                || sourceIdx != o.sourceIdx || monitorIdx != o.monitorIdx || soloMask != o.soloMask
+                || motionOn != o.motionOn || modeIdx != o.modeIdx || roomIdx != o.roomIdx
+                || wallsLive != o.wallsLive || sourceIdx != o.sourceIdx || monitorIdx != o.monitorIdx
+                || motionShape != o.motionShape || soloMask != o.soloMask
                 || std::abs (pairSpread - o.pairSpread) > 0.001f)
                 return true;
 
@@ -168,20 +343,21 @@ private:
     VisualSnapshot captureSnapshot() const;
     void beginDragGesture (int standIdx);
     void endDragGesture();
+    void getEffectiveMicCoords (int idx, float& outX, float& outY) const noexcept;
+    juce::Point<float> coordsToStagePos (float mx, float my, int roomIdx, juce::Rectangle<float> area) const noexcept;
     juce::Point<float> getStandBasePos (int idx, juce::Rectangle<float> area) const;
     float getStandScale (int idx) const;
     float getStandVisualHeight (int idx, float scale) const;
     juce::Rectangle<float> getStandTagRect (int idx, juce::Rectangle<float> area) const;
     int findTargetStand (juce::Point<float> pt, juce::Rectangle<float> area, float& outMinDist, bool preferSelected) const;
     void updateStandFromBasePoint (int idx, juce::Point<float> targetBase, juce::Rectangle<float> area);
-    void drawAmpFallback (juce::Graphics& g, float cx, float floorY, int sourceIdx, float scale, float alpha) const;
+    void drawAmpFallback (juce::Graphics& g, float cx, float floorY, int sourceIdx, int monitorIdx, bool mainStereo, float scale, float alpha) const;
     void drawTipsOverlay (juce::Graphics& g, juce::Rectangle<float> area, int sourceIdx) const;
 
     ShangriLiveStudioProcessor& processor;
     juce::AudioProcessorValueTreeState& apvts;
     juce::SharedResourcePointer<SharedLiveAssets> assets;
 
-    // Punteros cacheados (cero busquedas de strings en timerCallback/paint/mouse)
     std::atomic<float>* pRoomOn = nullptr;
     std::atomic<float>* pPhaseAlign = nullptr;
     std::atomic<float>* pMainStereo = nullptr;
@@ -191,6 +367,12 @@ private:
     std::atomic<float>* pSource = nullptr;
     std::atomic<float>* pMonitorType = nullptr;
     std::atomic<float>* pPairSpread = nullptr;
+    std::atomic<float>* pMotionOn = nullptr;
+    std::atomic<float>* pMotionShape = nullptr;
+    std::array<std::atomic<float>*, 4> pMotionMic {};
+    std::atomic<float>* pMotionMirror = nullptr;
+    std::atomic<float>* pMotionDepthX = nullptr;
+    std::atomic<float>* pMotionDepthY = nullptr;
     std::array<std::atomic<float>*, 4> pMicX {}, pMicY {}, pMicGain {};
 
     VisualSnapshot lastSnapshot;
@@ -224,9 +406,14 @@ private:
     void updateSoloButtonsUI();
     void updateSelectedStandButtonsUI (int selIdx);
     void updateHqModeButtonText();
+    void updateEqFreqLabelsForModel (int eqModelIdx);
+    void updateMonitorBoxForSource (int sourceIdx);
+    void updateMotionRateLabels (bool syncOn);
+    void setRightPanelTab (int tabIdx);
     void updateModeVisuals (int modeIdx);
     void endLinkedShotgunGesture();
-    void setupKnob (juce::Slider& slider, juce::Label& label, const juce::String& text);
+    void setupKnob (juce::Slider& slider, juce::Label& label, const juce::String& text,
+                    LiveKnobStyle style = LiveKnobStyle::BrushedSteel, int dragSensitivityPx = 350);
     void setupStandKnob (juce::Slider& slider, juce::TextButton& selectBtn, const juce::String& text, int standIdx);
     void setupCombo (juce::ComboBox& box, const juce::StringArray& items, juce::Label& label, const juce::String& text);
 
@@ -236,19 +423,26 @@ private:
     AnalogVuMeter vuMeter;
     Live4MicStagePad roomPad;
 
-    // Punteros cacheados en editor (cero busquedas de strings en timerCallback/presets)
     std::atomic<float>* pMode = nullptr;
     std::atomic<float>* pSource = nullptr;
+    std::atomic<float>* pEqType = nullptr;
+    std::atomic<float>* pChamberOn = nullptr;
+    std::atomic<float>* pMotionOn = nullptr;
+    std::atomic<float>* pMotionSync = nullptr;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
     bool stageExpanded = false;
+    int rightPanelTab = 0; // 0: ECHO CHAMBERS, 1: 360° MOTION
     bool syncingShotgunGains = false;
     bool isApplyingPreset = false;
     bool sourcePopupWasActive = false;
     int sourceGraceTicks = 0;
     int linkedShotgunPartnerIdx = -1;
     int lastModeIdx = -1;
+    int lastEqModelIdx = -1;
+    int lastSourceForMonIdx = -1;
     bool lastHqBtnState = true;
+    bool lastMotionSyncState = true;
     juce::String lastIrName;
 
     juce::Label presetLbl;
@@ -279,23 +473,44 @@ private:
     juce::TextButton loadIRBtn       { "LOAD IR (.WAV)" };
     juce::Label irNameLbl;
 
+    // Pestanas panel derecho (ECHO CHAMBERS <-> 360° MOTION)
+    LivePanelTabButton chambersTabBtn { "ECHO CHAMBERS", juce::Colour (0xff5cb8ed) };
+    LivePanelTabButton motionTabBtn   { "360 MOTION",    juce::Colour (0xfff2994a) };
+
+    // Controles de la pestana 360° MOTION
+    juce::ToggleButton motionOnBtn     { "ON" };
+    juce::TextButton   motionMic1Btn   { "1" }, motionMic2Btn { "2" }, motionMic3Btn { "3" }, motionMic4Btn { "4" };
+    juce::ToggleButton motionMirrorBtn { "MIRROR" };
+    MotionAnimatorPad   motionPad;
+    MotionShapeSelector motionShapeSelector;
+    juce::ToggleButton motionRevBtn    { "REV" };
+    juce::ToggleButton motionRetrigBtn { "RETRIG" };
+    juce::ToggleButton motionSyncBtn   { "SYNC" };
+    juce::ComboBox     motionRateBox;
+    juce::Slider       motionDepthXSlider, motionDepthYSlider;
+    juce::Label        motionDepthXLbl, motionDepthYLbl;
+
     UserComboBox sourceBox;
     juce::ComboBox modeBox, chainBox, liveFxModeBox, liveFxToneBox, monitorBox, roomBox, wallsBox, eqTubeBox, chamberBox;
-    juce::ComboBox eqTypeBox, eqLowFreqBox, eqMidFreqBox, eqHighFreqBox, compBox, parRouteBox;
+    juce::ComboBox eqTypeBox, compBox, parRouteBox;
     juce::Label modeLbl, chainLbl, liveFxModeLbl, liveFxToneLbl, sourceLbl, monitorLbl, roomLbl, wallsLbl, eqTubeLbl, chamberLbl;
     juce::Label eqTypeLbl, compLbl, parRouteLbl;
 
+    // Hardware FOH Console EQ (HPF + 3 Perillas Concentricas Dobles de 5 frecuencias — 0 Menus!)
+    LiveAnalogHpfKnob        eqHpfKnob;
+    LiveDualConcentricEqKnob eqLowDualKnob;
+    LiveDualConcentricEqKnob eqMidDualKnob;
+    LiveDualConcentricEqKnob eqHighDualKnob;
+
     juce::Slider liveFxTimeSlider, liveFxMixSlider, inGainSlider, driveSlider;
     juce::Slider mic1GainSlider, mic2GainSlider, mic3GainSlider, mic4GainSlider;
-    juce::Slider pairWidthSlider, airTailSlider;
+    juce::Slider pairWidthSlider, stageAttackSlider, airTailSlider;
     juce::Slider chMixSlider, chDecaySlider, chPreSlider, chWidthSlider;
-    juce::Slider eqHpfSlider, eqLowSlider, eqMidSlider, eqHighSlider;
     juce::Slider compThreshSlider, compMixSlider, parAmtSlider, outGainSlider;
 
     juce::Label liveFxTimeLbl, liveFxMixLbl, inGainLbl, driveLbl;
-    juce::Label pairWidthLbl, airTailLbl;
+    juce::Label pairWidthLbl, stageAttackLbl, airTailLbl;
     juce::Label chMixLbl, chDecayLbl, chPreLbl, chWidthLbl;
-    juce::Label eqHpfLbl, eqLowLbl, eqMidLbl, eqHighLbl;
     juce::Label compThreshLbl, compMixLbl, parAmtLbl, outGainLbl;
 
     using SliderAtt = juce::AudioProcessorValueTreeState::SliderAttachment;
@@ -304,14 +519,16 @@ private:
 
     std::unique_ptr<ButtonAtt> phaseAlignAtt, phaseInvAtt, hqModeAtt, liveFxAtt, roomDeMudAtt, mainStereoAtt, roomOnAtt, chamberOnAtt;
     std::unique_ptr<ButtonAtt> eqOnAtt, compOnAtt, compScLinkAtt, compScFiltAtt, parCompOnAtt;
+    std::unique_ptr<ButtonAtt> motionOnAtt, motionMic1Att, motionMic2Att, motionMic3Att, motionMic4Att;
+    std::unique_ptr<ButtonAtt> motionMirrorAtt, motionRevAtt, motionRetrigAtt, motionSyncAtt;
     std::unique_ptr<ComboAtt>  modeAtt, chainAtt, liveFxModeAtt, liveFxToneAtt, sourceAtt, monitorAtt, roomAtt, wallsAtt, eqTubeAtt, chamberAtt;
-    std::unique_ptr<ComboAtt>  eqTypeAtt, eqLowFreqAtt, eqMidFreqAtt, eqHighFreqAtt, compAtt, parRouteAtt;
+    std::unique_ptr<ComboAtt>  eqTypeAtt, compAtt, parRouteAtt, motionRateAtt;
     std::unique_ptr<SliderAtt> liveFxTimeAtt, liveFxMixAtt, inGainAtt, driveAtt;
     std::unique_ptr<SliderAtt> mic1GainAtt, mic2GainAtt, mic3GainAtt, mic4GainAtt;
-    std::unique_ptr<SliderAtt> pairWidthAtt, airTailAtt;
+    std::unique_ptr<SliderAtt> pairWidthAtt, stageAttackAtt, airTailAtt;
     std::unique_ptr<SliderAtt> chMixAtt, chDecayAtt, chPreAtt, chWidthAtt;
-    std::unique_ptr<SliderAtt> eqHpfAtt, eqLowAtt, eqMidAtt, eqHighAtt;
     std::unique_ptr<SliderAtt> compThreshAtt, compMixAtt, parAmtAtt, outGainAtt;
+    std::unique_ptr<SliderAtt> motionDepthXAtt, motionDepthYAtt;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ShangriLiveStudioEditor)
 };
