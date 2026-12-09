@@ -939,11 +939,14 @@ public:
         }
     }
 
-    void configure (int sourceIdx, float driveAmount, float offAxisNorm = 0.0f)
+    void configure (int sourceIdx, int subTypeIdx, float driveAmount, float offAxisNorm = 0.0f, bool stereoMode = false)
     {
         active = false;
         stereoSpreadAmount = 0.0f;
         isBassCab = false;
+        isFrfr = false;
+        isPaLineArray = false;
+        keepStereo = false;
         cabDrive = std::clamp (driveAmount, 0.0f, 1.0f);
         const float offAx = std::clamp (offAxisNorm, 0.0f, 1.0f);
 
@@ -1016,6 +1019,67 @@ public:
                 lpf2[ch].setLowPass (tweeterCut * 1.12f, 0.72f);
             }
         }
+        else if (sourceIdx == 8) // FRFR Cab (0: Guitar 12" White, 1: Bass 15", 2: Studio Flat)
+        {
+            active = true;
+            isFrfr = true;
+            keepStereo = stereoMode;
+            const int frfrType = std::clamp (subTypeIdx, 0, 2);
+
+            if (frfrType == 0) // FRFR Guitar (12" Wedge abierto para NAM/IR)
+            {
+                const float hfCut = juce::jmap (offAx, 0.0f, 1.0f, 14800.0f, 8600.0f);
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    hpf[ch].setHighPass (52.0f, 0.75f);
+                    boxRes[ch].setPeak (112.0f, 1.8f, 1.30f);
+                    cabBody[ch].setPeak (260.0f, -0.8f, 1.10f);
+                    coneNotch1[ch].setPeak (2200.0f, -0.9f, 2.20f);
+                    coneEdge[ch].setPeak (4800.0f, juce::jmap (offAx, 0.0f, 1.0f, 0.8f, -1.2f), 1.20f);
+                    lpf1[ch].setLowPass (hfCut, 0.72f);
+                }
+            }
+            else if (frfrType == 1) // FRFR Bass (15" Full-Range moderno: sub limpio + definicion)
+            {
+                isBassCab = true;
+                const float hfCut = juce::jmap (offAx, 0.0f, 1.0f, 11800.0f, 6800.0f);
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    hpf[ch].setHighPass (30.0f, 0.75f);
+                    boxRes[ch].setPeak (74.0f, 2.2f, 1.35f);
+                    cabBody[ch].setPeak (275.0f, -1.3f, 1.15f);
+                    coneNotch1[ch].setPeak (1400.0f, -0.8f, 2.20f);
+                    coneEdge[ch].setPeak (3200.0f, juce::jmap (offAx, 0.0f, 1.0f, 1.4f, -0.4f), 1.35f);
+                    lpf1[ch].setLowPass (hfCut, 0.74f);
+                }
+            }
+            else // FRFR Studio (Flat Coaxial)
+            {
+                const float hfCut = juce::jmap (offAx, 0.0f, 1.0f, 16800.0f, 10200.0f);
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    hpf[ch].setHighPass (38.0f, 0.7071f);
+                    boxRes[ch].setPeak (95.0f, 1.0f, 1.20f);
+                    lpf1[ch].setLowPass (hfCut, 0.7071f);
+                }
+            }
+        }
+        else if (sourceIdx == 9) // PA Line Array + Dual-18 Subs (Touring Concert FOH System)
+        {
+            active = true;
+            isPaLineArray = true;
+            keepStereo = stereoMode;
+            const float hfCut = juce::jmap (offAx, 0.0f, 1.0f, 16500.0f, 9200.0f);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                hpf[ch].setHighPass (32.0f, 0.78f);
+                boxRes[ch].setPeak (58.0f, 2.6f, 1.35f);
+                cabBody[ch].setPeak (210.0f, -1.6f, 1.10f);
+                coneNotch1[ch].setPeak (1150.0f, -0.7f, 1.80f);
+                coneEdge[ch].setPeak (2850.0f, juce::jmap (offAx, 0.0f, 1.0f, 1.8f, 0.3f), 1.15f);
+                lpf1[ch].setLowPass (hfCut, 0.74f);
+            }
+        }
     }
 
     void processBuffer (juce::AudioBuffer<float>& buffer) noexcept
@@ -1026,10 +1090,16 @@ public:
         auto* L = buffer.getWritePointer (0);
         auto* R = buffer.getWritePointer (1);
         const float atkCoeff = isBassCab ? exAtkCoeffBass : exAtkCoeffGtr;
-        const float satDrive = 1.08f + cabDrive * (isBassCab ? 0.95f : 1.35f);
-        const float bias = (isBassCab ? 0.035f : 0.055f) * cabDrive;
+        const bool isModernFullRange = (isFrfr || isPaLineArray);
+        const float satDrive = isModernFullRange
+            ? (1.03f + cabDrive * (isPaLineArray ? 0.50f : (isBassCab ? 0.45f : 0.62f)))
+            : (1.08f + cabDrive * (isBassCab ? 0.95f : 1.35f));
+        const float bias = (isModernFullRange ? 0.020f : (isBassCab ? 0.035f : 0.055f)) * cabDrive;
         const float biasTanh = AnalogDspFast::fastTanh (bias);
-        const float invNorm = 1.0f / (1.0f + cabDrive * 0.52f);
+        const float invNorm  = 1.0f / (1.0f + cabDrive * (isModernFullRange ? 0.26f : 0.52f));
+        const float exWeight = isModernFullRange ? (isPaLineArray ? 0.34f : (isBassCab ? 0.38f : 0.26f))
+                                                 : (isBassCab ? 0.85f : 0.60f);
+        const float palmMax  = isModernFullRange ? 0.14f : 0.30f;
 
         auto processChannel = [&] (int ch, float x) noexcept -> float
         {
@@ -1039,7 +1109,7 @@ public:
             const float absLow = std::abs (exLowState[c]);
             const float coeff = (absLow > exEnv[c]) ? atkCoeff : exRelCoeff;
             exEnv[c] += coeff * (absLow - exEnv[c]);
-            const float excursionComp = 1.0f / (1.0f + exEnv[c] * (isBassCab ? 0.85f : 0.60f));
+            const float excursionComp = 1.0f / (1.0f + exEnv[c] * exWeight);
 
             float y = (AnalogDspFast::fastTanh (x * satDrive + bias) - biasTanh) * invNorm;
             y *= excursionComp;
@@ -1059,12 +1129,12 @@ public:
             const float absPalm = std::abs (palmBand);
             palmEnv[c] += ((absPalm > palmEnv[c]) ? atkCoeff : exRelCoeff) * (absPalm - palmEnv[c]);
             const float palmOver = std::max (0.0f, palmEnv[c] - 0.055f);
-            const float palmDuck = std::clamp (palmOver * (isBassCab ? 1.35f : 1.85f), 0.0f, 0.30f);
+            const float palmDuck = std::clamp (palmOver * (isBassCab ? 1.35f : 1.85f), 0.0f, palmMax);
             y -= palmBand * palmDuck;
 
             if (isBassCab)
             {
-                y *= 0.72f;
+                y *= isFrfr ? 0.90f : 0.72f;
                 y = AnalogDspFast::fastTanh (y * 0.92f) / 0.92f;
             }
 
@@ -1073,12 +1143,17 @@ public:
 
         for (int i = 0; i < numSamples; ++i)
         {
-            if (stereoSpreadAmount <= 0.001f)
+            if (stereoSpreadAmount <= 0.001f && ! keepStereo)
             {
                 const float monoIn = 0.5f * (L[i] + R[i]);
                 const float out = processChannel (0, monoIn);
                 L[i] = out;
                 R[i] = out;
+            }
+            else if (keepStereo && stereoSpreadAmount <= 0.001f)
+            {
+                L[i] = processChannel (0, L[i]);
+                R[i] = processChannel (1, R[i]);
             }
             else
             {
@@ -1096,6 +1171,9 @@ private:
     double sr = 44100.0;
     bool active = false;
     bool isBassCab = false;
+    bool isFrfr = false;
+    bool isPaLineArray = false;
+    bool keepStereo = false;
     float cabDrive = 0.2f;
     float stereoSpreadAmount = 0.0f;
     float exAtkCoeffGtr = 0.005f, exAtkCoeffBass = 0.0016f, exRelCoeff = 0.0003f, exLowCoeff = 0.02f;
@@ -1314,13 +1392,23 @@ public:
                            int midFreqIdx, float midDb,
                            int /*highFreqIdx*/, float highDb)
     {
-        static constexpr std::array<float, 3> lowFreqs  { 60.0f, 110.0f, 220.0f };
-        static constexpr std::array<float, 5> midFreqs  { 350.0f, 700.0f, 1600.0f, 3200.0f, 4800.0f };
-
-        const float fLow = lowFreqs[static_cast<size_t> (std::clamp (lowFreqIdx, 0, 2))];
-        const float fMid = midFreqs[static_cast<size_t> (std::clamp (midFreqIdx, 0, 4))];
+        static constexpr std::array<std::array<float, 5>, 4> lowFreqTable {{
+            { 35.0f,  60.0f, 110.0f, 220.0f, 300.0f }, // 0: Neve 1073
+            { 20.0f,  30.0f,  60.0f, 100.0f, 160.0f }, // 1: Pultec EQP-1A
+            { 50.0f, 100.0f, 200.0f, 300.0f, 400.0f }, // 2: API 550A
+            { 40.0f,  80.0f, 140.0f, 240.0f, 400.0f }  // 3: SSL 4000E
+        }};
+        static constexpr std::array<std::array<float, 5>, 4> midFreqTable {{
+            { 360.0f, 700.0f, 1600.0f, 3200.0f, 4800.0f }, // 0: Neve 1073
+            { 200.0f, 300.0f,  500.0f,  700.0f, 1500.0f }, // 1: Pultec EQP-1A
+            { 400.0f, 800.0f, 1500.0f, 3000.0f, 5000.0f }, // 2: API 550A
+            { 350.0f, 800.0f, 1800.0f, 3500.0f, 6000.0f }  // 3: SSL 4000E
+        }};
 
         currentModel = std::clamp (eqModel, 0, 3);
+        const auto mIdx = static_cast<size_t> (currentModel);
+        const float fLow = lowFreqTable[mIdx][static_cast<size_t> (std::clamp (lowFreqIdx, 0, 4))];
+        const float fMid = midFreqTable[mIdx][static_cast<size_t> (std::clamp (midFreqIdx, 0, 4))];
 
         const float lowBoost  = std::max (0.0f, lowDb  - 1.5f);
         const float midBoost  = std::max (0.0f, midDb  - 1.5f);
@@ -1344,10 +1432,10 @@ public:
         else if (currentModel == 1)
         {
             charLow.setLowShelf (68.0f, 0.55f, 0.60f);
-            low.setLowShelf     (fLow * 0.86f, lowDb * 1.15f, 0.52f);
+            low.setLowShelf     (fLow, lowDb * 1.12f, 0.54f);
             if (lowDb > 0.3f)
-                pultecDip.setBell (fLow * 2.35f, -std::max (0.0f, lowDb) * 0.50f, 1.05f);
-            mid.setBell (fMid, midDb, 0.54f);
+                pultecDip.setBell (fLow * 2.35f, -std::max (0.0f, lowDb) * 0.48f, 1.05f);
+            mid.setBell (fMid, midDb, 0.56f);
             warmthDrive = std::clamp ((lowBoost + highBoost * 0.6f + midBoost * 0.4f) * 0.018f, 0.0f, 0.34f);
         }
         else if (currentModel == 2)
@@ -1410,9 +1498,15 @@ public:
 
     void updateParameters (int eqModel, int highFreqIdx, float highDb)
     {
-        static constexpr std::array<float, 3> highFreqs { 10000.0f, 12000.0f, 16000.0f };
-        const float fHigh = highFreqs[static_cast<size_t> (std::clamp (highFreqIdx, 0, 2))];
+        static constexpr std::array<std::array<float, 5>, 4> highFreqTable {{
+            { 8000.0f, 10000.0f, 12000.0f, 16000.0f, 20000.0f }, // 0: Neve 1073
+            { 3000.0f,  5000.0f,  8000.0f, 12000.0f, 16000.0f }, // 1: Pultec EQP-1A
+            { 5000.0f,  7000.0f, 10000.0f, 12500.0f, 15000.0f }, // 2: API 550A
+            { 6000.0f,  9000.0f, 12000.0f, 15000.0f, 18000.0f }  // 3: SSL 4000E
+        }};
+
         const int model = std::clamp (eqModel, 0, 3);
+        const float fHigh = highFreqTable[static_cast<size_t> (model)][static_cast<size_t> (std::clamp (highFreqIdx, 0, 4))];
 
         highSoften.setBypass();
 
@@ -1424,7 +1518,7 @@ public:
         else if (model == 1)
         {
             charHigh.setBell (12500.0f, 0.50f, 0.62f);
-            high.setBell     (fHigh * 0.86f, highDb * 1.08f, 0.62f);
+            high.setBell     (fHigh, highDb * 1.06f, 0.62f);
             if (highDb > 0.5f)
                 highSoften.setHighShelf (17500.0f, -std::max (0.0f, highDb) * 0.25f, 0.70f);
         }
@@ -1432,7 +1526,7 @@ public:
         {
             charHigh.setBell (2600.0f, 0.55f, 0.85f);
             const float highQ = 0.72f + std::abs (highDb) * 0.068f;
-            high.setHighShelf (fHigh * 0.88f, highDb, highQ);
+            high.setHighShelf (fHigh, highDb, highQ);
         }
         else
         {
