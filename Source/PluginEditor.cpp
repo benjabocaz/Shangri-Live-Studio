@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include <queue>
 
 #if HAS_CUSTOM_ASSETS
  #include "BinaryData.h"
@@ -68,6 +69,147 @@ namespace
         img = argb;
     }
 
+    // Recorte inteligente para los nuevos assets (PA Line Array, FRFR Guitar Blanco, FRFR Bass, Line/DI):
+    // 1. Si el PNG ya trae transparencia nativa en las esquinas -> la respeta intacta y recorta bordes vacios.
+    // 2. Si viene con fondo verde -> usa removeGreenScreen.
+    // 3. Si viene con fondo uniforme blanco o negro (ej. exportado JPG) -> flood-fill BFS solo desde los
+    //    bordes exteriores para jamas morder el gabinete blanco ni las rejillas oscuras interiores!
+    void prepareSmartSourceCutout (juce::Image& img)
+    {
+        if (! img.isValid()) return;
+
+        juce::Image argb = img.convertedToFormat (juce::Image::ARGB);
+        const int w = argb.getWidth();
+        const int h = argb.getHeight();
+        if (w < 4 || h < 4) { img = argb; return; }
+
+        bool alreadyTransparent = false;
+        bool isGreenBg = false;
+        int bgR = 255, bgG = 255, bgB = 255;
+
+        {
+            juce::Image::BitmapData data (argb, juce::Image::BitmapData::readOnly);
+            const auto c0 = data.getPixelColour (0, 0);
+            const auto c1 = data.getPixelColour (w - 1, 0);
+            const auto c2 = data.getPixelColour (0, h - 1);
+            const auto c3 = data.getPixelColour (w - 1, h - 1);
+
+            if (c0.getAlpha() < 24 && c1.getAlpha() < 24 && c2.getAlpha() < 24 && c3.getAlpha() < 24)
+                alreadyTransparent = true;
+
+            bgR = (static_cast<int> (c0.getRed())   + c1.getRed()   + c2.getRed()   + c3.getRed())   / 4;
+            bgG = (static_cast<int> (c0.getGreen()) + c1.getGreen() + c2.getGreen() + c3.getGreen()) / 4;
+            bgB = (static_cast<int> (c0.getBlue())  + c1.getBlue()  + c2.getBlue()  + c3.getBlue())  / 4;
+
+            if (! alreadyTransparent && bgG > 90 && (bgG - std::max (bgR, bgB)) > 32)
+                isGreenBg = true;
+        }
+
+        if (isGreenBg)
+        {
+            removeGreenScreen (argb, false);
+        }
+        else if (! alreadyTransparent)
+        {
+            // Flood-fill BFS estrictamente conectado a los bordes exteriores (tolera sombras suaves sin morder la caja)
+            juce::Image::BitmapData data (argb, juce::Image::BitmapData::readWrite);
+            std::vector<std::uint8_t> visited (static_cast<size_t> (w * h), 0);
+            std::queue<int> q;
+
+            auto isBgLike = [&] (int x, int y) noexcept -> bool
+            {
+                const auto px = data.getPixelColour (x, y);
+                const int dr = std::abs (static_cast<int> (px.getRed())   - bgR);
+                const int dg = std::abs (static_cast<int> (px.getGreen()) - bgG);
+                const int db = std::abs (static_cast<int> (px.getBlue())  - bgB);
+                return (dr + dg + db) <= 46;
+            };
+
+            auto pushIfBg = [&] (int x, int y)
+            {
+                const int idx = y * w + x;
+                if (! visited[static_cast<size_t> (idx)] && isBgLike (x, y))
+                {
+                    visited[static_cast<size_t> (idx)] = 1;
+                    q.push (idx);
+                }
+            };
+
+            for (int x = 0; x < w; ++x) { pushIfBg (x, 0); pushIfBg (x, h - 1); }
+            for (int y = 0; y < h; ++y) { pushIfBg (0, y); pushIfBg (w - 1, y); }
+
+            while (! q.empty())
+            {
+                const int idx = q.front();
+                q.pop();
+                const int x = idx % w;
+                const int y = idx / w;
+                data.setPixelColour (x, y, juce::Colour (0x00000000));
+
+                if (x > 0)     pushIfBg (x - 1, y);
+                if (x + 1 < w) pushIfBg (x + 1, y);
+                if (y > 0)     pushIfBg (x, y - 1);
+                if (y + 1 < h) pushIfBg (x, y + 1);
+            }
+
+            // Anti-aliasing suave de 1 px en el borde del objeto recortado
+            for (int y = 1; y < h - 1; ++y)
+            {
+                for (int x = 1; x < w - 1; ++x)
+                {
+                    const size_t idx = static_cast<size_t> (y * w + x);
+                    if (visited[idx]) continue;
+                    const int bgNeighbors = static_cast<int> (visited[idx - 1]) + static_cast<int> (visited[idx + 1])
+                                          + static_cast<int> (visited[idx - static_cast<size_t> (w)])
+                                          + static_cast<int> (visited[idx + static_cast<size_t> (w)]);
+                    if (bgNeighbors > 0)
+                    {
+                        const auto px = data.getPixelColour (x, y);
+                        const int dr = std::abs (static_cast<int> (px.getRed())   - bgR);
+                        const int dg = std::abs (static_cast<int> (px.getGreen()) - bgG);
+                        const int db = std::abs (static_cast<int> (px.getBlue())  - bgB);
+                        const int diff = dr + dg + db;
+                        if (diff < 88)
+                        {
+                            const float a = std::clamp ((static_cast<float> (diff) - 36.0f) / 52.0f, 0.0f, 1.0f);
+                            data.setPixelColour (x, y, px.withMultipliedAlpha (a));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Recorte limpio de bordes 100% transparentes para apoyo exacto sobre el piso del escenario
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        {
+            juce::Image::BitmapData data (argb, juce::Image::BitmapData::readOnly);
+            for (int y = 0; y < h; ++y)
+            {
+                for (int x = 0; x < w; ++x)
+                {
+                    if (data.getPixelColour (x, y).getAlpha() > 14)
+                    {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+        }
+
+        if (maxX >= minX && maxY >= minY)
+        {
+            const int cw = maxX - minX + 1;
+            const int ch = maxY - minY + 1;
+            img = argb.getClippedImage ({ minX, minY, cw, ch }).createCopy();
+        }
+        else
+        {
+            img = argb;
+        }
+    }
+
     void removeBlackBackground (juce::Image& img)
     {
         if (! img.isValid()) return;
@@ -122,20 +264,18 @@ namespace
 
     VenueGeometry getVenueGeometry (int roomIdx) noexcept
     {
-        if (roomIdx == 1) // Concert Hall (escala reducida para calzar con los balcones)
+        if (roomIdx == 1) // Concert Hall
             return { 0.71f, 0.92f, 0.23f, 0.40f, 0.52f, 0.92f };
 
-        if (roomIdx == 2) // Stadium (cancha abierta desde valla 60% hasta 96%)
+        if (roomIdx == 2) // Stadium
             return { 0.60f, 0.96f, 0.32f, 0.41f, 0.48f, 1.18f };
 
-        // Venue (Club rock, pista de madera completa)
         return { 0.69f, 0.96f, 0.25f, 0.41f, 0.68f, 1.16f };
     }
 }
 
 //==============================================================================
-// SharedLiveAssets (1 copia en RAM para todas las instancias abiertas:
-// assets, perillas titanio 2x, caratulas VU 2x, chasis 2x y salas 2x)
+// SharedLiveAssets (1 copia en RAM para todas las instancias abiertas)
 //==============================================================================
 SharedLiveAssets::SharedLiveAssets()
 {
@@ -165,6 +305,23 @@ SharedLiveAssets::SharedLiveAssets()
                 chassisImage = fitImageToMax (img, 1600, 1000);
             else if (resName.containsIgnoreCase ("chassis") && ! chassisImage.isValid())
                 chassisImage = fitImageToMax (img, 1600, 1000);
+            // Nuevos assets (evaluados ANTES que los antiguos guitar/bass para evitar colision de nombres!)
+            else if (resName.containsIgnoreCase ("pa_linearray") || resName.containsIgnoreCase ("linearray"))
+            {
+                auto s = fitImageToMax (img, 640, 560); prepareSmartSourceCutout (s); paLineArrayImg = s;
+            }
+            else if (resName.containsIgnoreCase ("frfr_guitar"))
+            {
+                auto s = fitImageToMax (img, 480, 480); prepareSmartSourceCutout (s); frfrGuitarImg = s;
+            }
+            else if (resName.containsIgnoreCase ("frfr_bass"))
+            {
+                auto s = fitImageToMax (img, 480, 480); prepareSmartSourceCutout (s); frfrBassImg = s;
+            }
+            else if (resName.containsIgnoreCase ("line_mono") || resName.containsIgnoreCase ("line_direct"))
+            {
+                auto s = fitImageToMax (img, 480, 360); prepareSmartSourceCutout (s); lineDirectImg = s;
+            }
             else if (resName.containsIgnoreCase ("src_vocals"))
             {
                 auto s = fitImageToMax (img, 520, 520); removeGreenScreen (s, false); sourceImgs[0] = s;
@@ -214,10 +371,11 @@ SharedLiveAssets::SharedLiveAssets()
 #endif
 }
 
-const juce::Image& SharedLiveAssets::getOrCreateKnobCapCache (int diameterPx)
+const juce::Image& SharedLiveAssets::getOrCreateKnobCapCache (int diameterPx, LiveKnobStyle style)
 {
     const int d = std::clamp (diameterPx, 16, 160);
-    auto it = knobCapCache.find (d);
+    const auto key = std::make_pair (d, static_cast<int> (style));
+    auto it = knobCapCache.find (key);
     if (it != knobCapCache.end())
         return it->second;
 
@@ -229,7 +387,55 @@ const juce::Image& SharedLiveAssets::getOrCreateKnobCapCache (int diameterPx)
     const float cx = static_cast<float> (imgSize) * 0.5f;
     const float cy = static_cast<float> (imgSize) * 0.5f;
     const float R  = static_cast<float> (d * scale) * 0.5f;
-    const float capR = R * 0.70f;
+    const float capRatio = (style == LiveKnobStyle::EqInnerSteel) ? 0.78f
+                         : ((style == LiveKnobStyle::CompGraphite || style == LiveKnobStyle::MotionAmber) ? 0.73f : 0.70f);
+    const float capR = R * capRatio;
+
+    // Paleta FOH Touring por zona (acero cepillado, grafito mate, azul-acero, ambar-naranja 360)
+    juce::Colour skirtTop (0xff3c4450), skirtBot (0xff0e1117), outerRim (0xff6e7c8f), innerRim (0xffb8c7d9);
+    float rTint = 178.0f, gTint = 198.0f, bTint = 222.0f;
+    float baseLum = 0.50f, specAmp = 0.26f;
+    bool drawKnurling = false;
+
+    if (style == LiveKnobStyle::CompGraphite)
+    {
+        skirtTop = juce::Colour (0xff3c424a);
+        skirtBot = juce::Colour (0xff0d1014);
+        outerRim = juce::Colour (0xff78828e);
+        innerRim = juce::Colour (0xffaab4c0);
+        rTint = 148.0f; gTint = 158.0f; bTint = 170.0f;
+        baseLum = 0.42f; specAmp = 0.25f;
+        drawKnurling = true;
+    }
+    else if (style == LiveKnobStyle::ChamberCyan)
+    {
+        skirtTop = juce::Colour (0xff273f54);
+        skirtBot = juce::Colour (0xff0a131c);
+        outerRim = juce::Colour (0xff5ca8d6);
+        innerRim = juce::Colour (0xff96d4f5);
+        rTint = 148.0f; gTint = 198.0f; bTint = 236.0f;
+        baseLum = 0.48f; specAmp = 0.29f;
+        drawKnurling = true;
+    }
+    else if (style == LiveKnobStyle::EqInnerSteel)
+    {
+        skirtTop = juce::Colour (0xff48515e);
+        skirtBot = juce::Colour (0xff14181f);
+        outerRim = juce::Colour (0xff8a99ad);
+        innerRim = juce::Colour (0xffcfe0f2);
+        rTint = 192.0f; gTint = 208.0f; bTint = 228.0f;
+        baseLum = 0.54f; specAmp = 0.26f;
+    }
+    else if (style == LiveKnobStyle::MotionAmber)
+    {
+        skirtTop = juce::Colour (0xff4a3423);
+        skirtBot = juce::Colour (0xff140d09);
+        outerRim = juce::Colour (0xffe08a42);
+        innerRim = juce::Colour (0xfff7b874);
+        rTint = 232.0f; gTint = 166.0f; bTint = 108.0f;
+        baseLum = 0.48f; specAmp = 0.28f;
+        drawKnurling = true;
+    }
 
     {
         juce::Graphics g (img);
@@ -242,17 +448,29 @@ const juce::Image& SharedLiveAssets::getOrCreateKnobCapCache (int diameterPx)
                            R * 2.0f + spread * 0.25f, R * 2.0f + spread * 0.25f);
         }
 
-        // Falda exterior en aluminio anodizado oscuro de touring
-        juce::ColourGradient skirt (juce::Colour (0xff3c4450), cx - R * 0.55f, cy - R * 0.55f,
-                                    juce::Colour (0xff0e1117), cx + R * 0.65f, cy + R * 0.65f, true);
+        juce::ColourGradient skirt (skirtTop, cx - R * 0.55f, cy - R * 0.55f,
+                                    skirtBot, cx + R * 0.65f, cy + R * 0.65f, true);
         g.setGradientFill (skirt);
         g.fillEllipse (cx - R, cy - R, R * 2.0f, R * 2.0f);
 
-        g.setColour (juce::Colour (0xff6e7c8f).withAlpha (0.66f));
+        if (drawKnurling)
+        {
+            constexpr int numFlutes = 28;
+            for (int f = 0; f < numFlutes; ++f)
+            {
+                const float ang = static_cast<float> (f) * (juce::MathConstants<float>::twoPi / static_cast<float> (numFlutes));
+                const float cs = std::cos (ang), sn = std::sin (ang);
+                const bool brightSide = (std::cos (ang + 2.35f) > 0.0f);
+                g.setColour (brightSide ? juce::Colours::white.withAlpha (0.14f) : juce::Colours::black.withAlpha (0.36f));
+                g.drawLine (cx + cs * (capR + 1.0f), cy + sn * (capR + 1.0f),
+                            cx + cs * (R - 1.5f),    cy + sn * (R - 1.5f), 1.6f);
+            }
+        }
+
+        g.setColour (outerRim.withAlpha (0.70f));
         g.drawEllipse (cx - R + 1.0f, cy - R + 1.0f, R * 2.0f - 2.0f, R * 2.0f - 2.0f, 1.5f);
     }
 
-    // Tapa central de titanio torneado con reflejo anisotropico conico real + micro-surcos
     {
         juce::Image::BitmapData bm (img, juce::Image::BitmapData::readWrite);
         const int x0 = std::max (0, static_cast<int> (std::floor (cx - capR - 2.0f)));
@@ -275,15 +493,15 @@ const juce::Image& SharedLiveAssets::getOrCreateKnobCapCache (int diameterPx)
                 const float rNorm = std::clamp (dist / capR, 0.0f, 1.0f);
                 const float rings = 0.030f * std::sin (dist * 1.48f);
 
-                float lum = 0.50f + 0.26f * c2 + 0.10f * c1 + rings;
+                float lum = baseLum + specAmp * c2 + 0.10f * c1 + rings;
                 if (rNorm > 0.88f)
                     lum += (rNorm - 0.88f) * 1.25f * (0.4f + 0.6f * std::max (0.0f, c1));
 
-                lum = std::clamp (lum, 0.16f, 0.92f);
+                lum = std::clamp (lum, 0.16f, 0.94f);
 
-                const auto rCol = static_cast<juce::uint8> (std::clamp (static_cast<int> (std::round (lum * 176.0f)), 0, 255));
-                const auto gCol = static_cast<juce::uint8> (std::clamp (static_cast<int> (std::round (lum * 198.0f)), 0, 255));
-                const auto bCol = static_cast<juce::uint8> (std::clamp (static_cast<int> (std::round (lum * 224.0f)), 0, 255));
+                const auto rCol = static_cast<juce::uint8> (std::clamp (static_cast<int> (std::round (lum * rTint)), 0, 255));
+                const auto gCol = static_cast<juce::uint8> (std::clamp (static_cast<int> (std::round (lum * gTint)), 0, 255));
+                const auto bCol = static_cast<juce::uint8> (std::clamp (static_cast<int> (std::round (lum * bTint)), 0, 255));
 
                 if (dist <= capR - 0.6f)
                 {
@@ -301,11 +519,11 @@ const juce::Image& SharedLiveAssets::getOrCreateKnobCapCache (int diameterPx)
 
     {
         juce::Graphics g (img);
-        g.setColour (juce::Colour (0xffb8c7d9).withAlpha (0.72f));
+        g.setColour (innerRim.withAlpha (0.72f));
         g.drawEllipse (cx - capR, cy - capR, capR * 2.0f, capR * 2.0f, 1.5f);
     }
 
-    auto res = knobCapCache.emplace (d, std::move (img));
+    auto res = knobCapCache.emplace (key, std::move (img));
     return res.first->second;
 }
 
@@ -429,7 +647,7 @@ const juce::Image& SharedLiveAssets::getOrCreateEditorBg (int width, int height,
 
         g.setColour (juce::Colour (0xff64c2f5));
         g.setFont (juce::Font (juce::FontOptions (9.0f).withStyle ("Bold")));
-        g.drawText ("FOH LIVE VENUES  |  3D 4-MIC STAGE  |  PARALLEL CONCERT FX",
+        g.drawText ("FOH LIVE VENUES  |  3D 4-MIC STAGE  |  360 MOTION ANIMATOR",
                     juce::Rectangle<int> (header.getX() + 14, header.getY() + 49, 358, 14),
                     juce::Justification::centredLeft);
     }
@@ -440,8 +658,8 @@ const juce::Image& SharedLiveAssets::getOrCreateEditorBg (int width, int height,
         g.drawText ("SHANGRI-LIVE STUDIO", header.reduced (14, 8).removeFromTop (26), juce::Justification::centredLeft);
 
         g.setColour (juce::Colour (0xff64c2f5));
-        g.setFont (juce::Font (juce::FontOptions (9.6f).withStyle ("Bold")));
-        g.drawText ("FOH LIVE VENUES  |  3D 4-MIC STAGE  |  PARALLEL CONCERT FX",
+        g.setFont (juce::Font (juce::FontOptions (9.4f).withStyle ("Bold")));
+        g.drawText ("FOH LIVE VENUES  |  3D 4-MIC STAGE  |  360 MOTION ANIMATOR",
                     header.reduced (14, 0).withTrimmedTop (38), juce::Justification::centredLeft);
     }
 
@@ -462,9 +680,12 @@ const juce::Image& SharedLiveAssets::getOrCreateEditorBg (int width, int height,
         g.fillEllipse (static_cast<float> (r.getX() + 6), static_cast<float> (r.getY() + 6), 5.5f, 5.5f);
         g.fillEllipse (static_cast<float> (r.getRight() - 12), static_cast<float> (r.getY() + 6), 5.5f, 5.5f);
 
-        g.setColour (juce::Colour (0xff7fd4ff));
-        g.setFont (juce::Font (juce::FontOptions (10.2f).withStyle ("Bold")));
-        g.drawText (title, r.reduced (18, 5).removeFromTop (16), juce::Justification::centredLeft);
+        if (title.isNotEmpty())
+        {
+            g.setColour (juce::Colour (0xff7fd4ff));
+            g.setFont (juce::Font (juce::FontOptions (10.2f).withStyle ("Bold")));
+            g.drawText (title, r.reduced (18, 5).removeFromTop (16), juce::Justification::centredLeft);
+        }
     };
 
     if (stageExpanded)
@@ -475,7 +696,7 @@ const juce::Image& SharedLiveAssets::getOrCreateEditorBg (int width, int height,
     {
         drawPanel ({ 24,   108, 256, 450 }, "LIVE CONCERT FX & VENUE");
         drawPanel ({ 292,  108, 656, 450 }, "LIVE VENUE 3D STAGE");
-        drawPanel ({ 960,  108, 276, 450 }, "ECHO CHAMBERS & IR");
+        drawPanel ({ 960,  108, 276, 450 }, ""); // Header ocupado por pestanas [ECHO CHAMBERS] | [360 MOTION]
         drawPanel ({ 24,   568, 576, 208 }, "FOH CONSOLE EQ");
         drawPanel ({ 612,  568, 476, 208 }, "OUTBOARD & PARALLEL COMP");
         drawPanel ({ 1100, 568, 136, 208 }, "MASTER");
@@ -528,7 +749,7 @@ const juce::Image& SharedLiveAssets::getOrCreateStageRoomBg (int roomIdx, int wi
 }
 
 //==============================================================================
-// TouringMetalLookAndFeel (Perillas compartidas en RAM via SharedLiveAssets)
+// TouringMetalLookAndFeel
 //==============================================================================
 TouringMetalLookAndFeel::TouringMetalLookAndFeel()
 {
@@ -545,14 +766,24 @@ TouringMetalLookAndFeel::TouringMetalLookAndFeel()
 
 void TouringMetalLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                                                 float sliderPos, float rotaryStartAngle, float rotaryEndAngle,
-                                                juce::Slider&)
+                                                juce::Slider& slider)
 {
+    const auto style = static_cast<LiveKnobStyle> (
+        static_cast<int> (slider.getProperties().getWithDefault ("knobStyle", 0)));
+
     auto bounds = juce::Rectangle<float> (static_cast<float> (x), static_cast<float> (y),
                                           static_cast<float> (width), static_cast<float> (height)).reduced (7.0f);
     const float radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
     const float cx = bounds.getCentreX();
     const float cy = bounds.getCentreY();
     const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
+
+    const juce::Colour litCol = (style == LiveKnobStyle::MotionAmber)  ? juce::Colour (0xfff2994a)
+                              : (style == LiveKnobStyle::CompGraphite) ? juce::Colour (0xffc2cedb)
+                              : (style == LiveKnobStyle::ChamberCyan)  ? juce::Colour (0xff78dcff)
+                                                                       : juce::Colour (0xff64c2f5);
+    const juce::Colour dimCol = (style == LiveKnobStyle::MotionAmber)  ? juce::Colour (0xff593f2b)
+                                                                       : juce::Colour (0xff3c4552);
 
     constexpr int numTicks = 11;
     const float tickR = radius + 4.2f;
@@ -564,12 +795,12 @@ void TouringMetalLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y,
         const float ty = cy - std::cos (a) * tickR;
         const bool lit = frac <= sliderPos + 0.01f;
         const float dotR = (i == 0 || i == 5 || i == 10) ? 1.55f : 1.15f;
-        g.setColour (lit ? juce::Colour (0xff64c2f5) : juce::Colour (0xff3c4552));
+        g.setColour (lit ? litCol : dimCol);
         g.fillEllipse (tx - dotR, ty - dotR, dotR * 2.0f, dotR * 2.0f);
     }
 
     const int diamInt = std::max (16, static_cast<int> (std::round (radius * 2.0f)));
-    const auto& capImg = assets->getOrCreateKnobCapCache (diamInt);
+    const auto& capImg = assets->getOrCreateKnobCapCache (diamInt, style);
     const float drawSize = static_cast<float> (diamInt) + 12.0f;
     g.drawImage (capImg,
                  juce::Rectangle<float> (cx - drawSize * 0.5f, cy - drawSize * 0.5f, drawSize, drawSize),
@@ -584,7 +815,7 @@ void TouringMetalLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y,
     juce::Path tip;
     tip.addRoundedRectangle (-0.75f, -radius * 0.82f, 1.5f, radius * 0.28f, 0.7f);
     tip.applyTransform (juce::AffineTransform::rotation (angle).translated (cx, cy));
-    g.setColour (juce::Colour (0xfff2f8ff));
+    g.setColour (style == LiveKnobStyle::MotionAmber ? juce::Colour (0xffffebd6) : juce::Colour (0xfff2f8ff));
     g.fillPath (tip);
 }
 
@@ -610,10 +841,14 @@ void TouringMetalLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::But
 {
     auto area = button.getLocalBounds().toFloat().reduced (0.5f);
     const bool toggled = button.getToggleState();
-    g.setColour (isDown || toggled ? juce::Colour (0xff4ea8de)
+    const bool isAmber = static_cast<bool> (button.getProperties().getWithDefault ("amberAccent", false));
+    const juce::Colour onCol = isAmber ? juce::Colour (0xffe88c38) : juce::Colour (0xff4ea8de);
+    const juce::Colour rimCol = isAmber ? juce::Colour (0xfff2a45a) : juce::Colour (0xff6b8099);
+
+    g.setColour (isDown || toggled ? onCol
                                    : (isHighlighted ? juce::Colour (0xff2b3440) : juce::Colour (0xff1a2028)));
     g.fillRoundedRectangle (area, 4.0f);
-    g.setColour (juce::Colour (0xff6b8099));
+    g.setColour (rimCol);
     g.drawRoundedRectangle (area, 4.0f, 1.1f);
 }
 
@@ -622,21 +857,26 @@ void TouringMetalLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleB
 {
     auto area = button.getLocalBounds().toFloat().reduced (0.5f);
     const bool isOn = button.getToggleState();
+    const bool isAmber = static_cast<bool> (button.getProperties().getWithDefault ("amberAccent", false));
 
-    g.setColour (isOn ? juce::Colour (0xff1b2c3b) : (isHighlighted ? juce::Colour (0xff222831) : juce::Colour (0xff14181e)));
+    const juce::Colour bgOn  = isAmber ? juce::Colour (0xff3d2412) : juce::Colour (0xff1b2c3b);
+    const juce::Colour rimOn = isAmber ? juce::Colour (0xfff2994a) : juce::Colour (0xff5cb8ed);
+    const juce::Colour ledOn = isAmber ? juce::Colour (0xffffb85c) : juce::Colour (0xff80dfff);
+
+    g.setColour (isOn ? bgOn : (isHighlighted ? juce::Colour (0xff222831) : juce::Colour (0xff14181e)));
     g.fillRoundedRectangle (area, 4.0f);
-    g.setColour (isOn ? juce::Colour (0xff5cb8ed) : juce::Colour (0xff3f4a59));
+    g.setColour (isOn ? rimOn : juce::Colour (0xff3f4a59));
     g.drawRoundedRectangle (area, 4.0f, isOn ? 1.4f : 1.0f);
 
-    const float ledR = 3.8f;
-    const float ledX = area.getX() + 9.0f;
+    const float ledR = 3.5f;
+    const float ledX = area.getX() + 8.5f;
     const float ledY = area.getCentreY();
 
     if (isOn)
     {
-        g.setColour (juce::Colour (0xff56ccf2).withAlpha (0.38f));
+        g.setColour (ledOn.withAlpha (0.38f));
         g.fillEllipse (ledX - ledR * 1.8f, ledY - ledR * 1.8f, ledR * 3.6f, ledR * 3.6f);
-        g.setColour (juce::Colour (0xff80dfff));
+        g.setColour (ledOn);
     }
     else
     {
@@ -645,12 +885,821 @@ void TouringMetalLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleB
     g.fillEllipse (ledX - ledR, ledY - ledR, ledR * 2.0f, ledR * 2.0f);
 
     g.setColour (isOn ? juce::Colour (0xfff0f7ff) : juce::Colour (0xff8b98a8));
-    g.setFont (juce::Font (juce::FontOptions (9.1f).withStyle ("Bold")));
-    g.drawText (button.getButtonText(), area.withTrimmedLeft (16.0f).reduced (2.0f, 0.0f), juce::Justification::centredLeft);
+    g.setFont (juce::Font (juce::FontOptions (8.9f).withStyle ("Bold")));
+    g.drawText (button.getButtonText(), area.withTrimmedLeft (15.0f).reduced (2.0f, 0.0f), juce::Justification::centredLeft);
 }
 
 //==============================================================================
-// AnalogVuMeter (Caratula FOH 2x cacheada + pausa automatica si esta oculto)
+// LivePanelTabButton
+//==============================================================================
+void LivePanelTabButton::paintButton (juce::Graphics& g, bool isOver, bool)
+{
+    auto r = getLocalBounds().toFloat().reduced (0.5f);
+    g.setColour (selected ? juce::Colour (0xff1b232e) : (isOver ? juce::Colour (0xff171e27) : juce::Colour (0xff0e1319)));
+    g.fillRoundedRectangle (r, 4.0f);
+    g.setColour (selected ? accent : juce::Colour (0xff3a4657));
+    g.drawRoundedRectangle (r, 4.0f, selected ? 1.4f : 0.9f);
+
+    const float ledR = 3.3f;
+    const float ledX = r.getX() + 10.0f;
+    const float ledY = r.getCentreY();
+    if (moduleActive)
+    {
+        g.setColour (accent.withAlpha (0.40f));
+        g.fillEllipse (ledX - ledR * 1.9f, ledY - ledR * 1.9f, ledR * 3.8f, ledR * 3.8f);
+        g.setColour (accent.brighter (0.3f));
+    }
+    else
+    {
+        g.setColour (juce::Colour (0xff35404f));
+    }
+    g.fillEllipse (ledX - ledR, ledY - ledR, ledR * 2.0f, ledR * 2.0f);
+
+    g.setColour (selected ? juce::Colour (0xfff0f6fc) : juce::Colour (0xff8c9db0));
+    g.setFont (juce::Font (juce::FontOptions (9.2f).withStyle ("Bold")));
+    g.drawText (getName(), r.withTrimmedLeft (16.0f), juce::Justification::centred);
+}
+
+//==============================================================================
+// LiveAnalogHpfKnob (Hardware HPF FOH en acero cepillado, 420px)
+//==============================================================================
+LiveAnalogHpfKnob::LiveAnalogHpfKnob (juce::AudioProcessorValueTreeState& apvtsRef)
+{
+    if (auto* p = apvtsRef.getParameter ("eqHpf"))
+    {
+        hpfAtt = std::make_unique<juce::ParameterAttachment> (*p, [this] (float v)
+        {
+            currentHz = std::clamp (v, 20.0f, 300.0f);
+            repaint();
+        });
+        hpfAtt->sendInitialUpdate();
+    }
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+float LiveAnalogHpfKnob::valueToAngle (float hz) const noexcept
+{
+    constexpr float startA = -2.3561945f;
+    constexpr float endA   =  2.3561945f;
+    const float norm = std::clamp ((hz - 20.0f) / 280.0f, 0.0f, 1.0f);
+    return startA + norm * (endA - startA);
+}
+
+void LiveAnalogHpfKnob::paint (juce::Graphics& g)
+{
+    auto b = getLocalBounds().toFloat();
+    g.setColour (juce::Colour (0xff8fd4ff));
+    g.setFont (juce::Font (juce::FontOptions (9.2f).withStyle ("Bold")));
+    g.drawText ("HPF", b.removeFromTop (14.0f), juce::Justification::centred);
+
+    auto readoutArea = b.removeFromBottom (18.0f);
+    const float cx = b.getCentreX();
+    const float cy = b.getCentreY() + 2.0f;
+    const float outerR = 32.0f;
+
+    struct Mark { float hz; const char* lbl; };
+    static constexpr std::array<Mark, 5> marks {{
+        { 20.0f,  "OFF" },
+        { 55.0f,  "55"  },
+        { 110.0f, "110" },
+        { 200.0f, "200" },
+        { 300.0f, "300" }
+    }};
+
+    g.setFont (juce::Font (juce::FontOptions (8.2f).withStyle ("Bold")));
+    for (const auto& m : marks)
+    {
+        const float a = valueToAngle (m.hz);
+        const float sn = std::sin (a), cs = -std::cos (a);
+        const bool active = (std::abs (currentHz - m.hz) < 12.0f);
+
+        g.setColour (active ? juce::Colour (0xff64c2f5) : juce::Colour (0xff5c6d82));
+        g.fillEllipse (cx + sn * (outerR + 6.5f) - 1.5f, cy + cs * (outerR + 6.5f) - 1.5f, 3.0f, 3.0f);
+
+        const float lx = cx + sn * (outerR + 18.5f);
+        const float ly = cy + cs * (outerR + 16.5f);
+        g.setColour (active ? juce::Colour (0xfff0f7ff) : juce::Colour (0xff9eb0c4));
+        g.drawText (m.lbl, juce::Rectangle<float> (lx - 15.0f, ly - 6.0f, 30.0f, 12.0f), juce::Justification::centred);
+    }
+
+    g.setColour (juce::Colours::black.withAlpha (0.58f));
+    g.fillEllipse (cx - outerR - 2.0f, cy - outerR + 1.5f, (outerR + 2.0f) * 2.0f, (outerR + 2.0f) * 2.0f);
+    juce::ColourGradient bezel (juce::Colour (0xff3c4552), cx - outerR * 0.5f, cy - outerR * 0.5f,
+                                juce::Colour (0xff12161d), cx + outerR * 0.6f, cy + outerR * 0.6f, true);
+    g.setGradientFill (bezel);
+    g.fillEllipse (cx - outerR, cy - outerR, outerR * 2.0f, outerR * 2.0f);
+    g.setColour (isHovered ? juce::Colour (0xff7fd4ff) : juce::Colour (0xff58677a));
+    g.drawEllipse (cx - outerR, cy - outerR, outerR * 2.0f, outerR * 2.0f, isHovered ? 1.4f : 1.0f);
+
+    const int capDiam = 50;
+    const auto& capImg = assets->getOrCreateKnobCapCache (capDiam, LiveKnobStyle::EqInnerSteel);
+    const float drawSz = static_cast<float> (capDiam) + 12.0f;
+    g.drawImage (capImg, juce::Rectangle<float> (cx - drawSz * 0.5f, cy - drawSz * 0.5f, drawSz, drawSz),
+                 juce::RectanglePlacement::stretchToFit);
+
+    const float ang = valueToAngle (currentHz);
+    juce::Path ptr;
+    ptr.addRoundedRectangle (-1.5f, -outerR * 0.84f, 3.0f, outerR * 0.48f, 1.3f);
+    ptr.applyTransform (juce::AffineTransform::rotation (ang).translated (cx, cy));
+    g.setColour (juce::Colour (0xff0e131a));
+    g.fillPath (ptr);
+
+    juce::Path tip;
+    tip.addRoundedRectangle (-0.75f, -outerR * 0.80f, 1.5f, outerR * 0.30f, 0.7f);
+    tip.applyTransform (juce::AffineTransform::rotation (ang).translated (cx, cy));
+    g.setColour (juce::Colour (0xfff2f8ff));
+    g.fillPath (tip);
+
+    g.setColour (juce::Colour (0xffd2deeb));
+    g.setFont (juce::Font (juce::FontOptions (9.4f).withStyle ("Bold")));
+    const juce::String txt = (currentHz <= 21.5f) ? "OFF (20 Hz)" : (juce::String (static_cast<int> (std::round (currentHz))) + " Hz");
+    g.drawText (txt, readoutArea, juce::Justification::centred);
+}
+
+void LiveAnalogHpfKnob::mouseMove (const juce::MouseEvent&) { if (! isHovered) { isHovered = true; repaint(); } }
+void LiveAnalogHpfKnob::mouseExit (const juce::MouseEvent&) { if (isHovered) { isHovered = false; repaint(); } }
+
+void LiveAnalogHpfKnob::mouseDown (const juce::MouseEvent& e)
+{
+    if (! hpfAtt) return;
+    isDragging = true;
+    dragStartHz = currentHz;
+    dragStartY = e.position.y;
+    hpfAtt->beginGesture();
+}
+
+void LiveAnalogHpfKnob::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! isDragging || ! hpfAtt) return;
+    const float sens = e.mods.isShiftDown() ? 900.0f : 420.0f;
+    const float deltaNorm = (dragStartY - e.position.y) / sens;
+    hpfAtt->setValueAsPartOfGesture (std::clamp (dragStartHz + deltaNorm * 280.0f, 20.0f, 300.0f));
+}
+
+void LiveAnalogHpfKnob::mouseUp (const juce::MouseEvent&)
+{
+    if (isDragging && hpfAtt) hpfAtt->endGesture();
+    isDragging = false;
+}
+
+void LiveAnalogHpfKnob::mouseDoubleClick (const juce::MouseEvent&)
+{
+    if (hpfAtt) hpfAtt->setValueAsCompleteGesture (20.0f);
+}
+
+void LiveAnalogHpfKnob::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
+{
+    if (! hpfAtt || std::abs (wheel.deltaY) < 1e-4f) return;
+    hpfAtt->setValueAsCompleteGesture (std::clamp (currentHz + (wheel.deltaY > 0.0f ? 6.0f : -6.0f), 20.0f, 300.0f));
+}
+
+//==============================================================================
+// LiveDualConcentricEqKnob (FOH Hardware Dual-Concentric: 5 Stepped Freqs + Gain)
+//==============================================================================
+LiveDualConcentricEqKnob::LiveDualConcentricEqKnob (juce::AudioProcessorValueTreeState& apvtsRef,
+                                                    const juce::String& titleText,
+                                                    const juce::String& unitText,
+                                                    const juce::String& gainParamId,
+                                                    const juce::String& freqParamId,
+                                                    const juce::StringArray& freqLabelsList)
+    : title (titleText), unitLabel (unitText), freqLabels (freqLabelsList)
+{
+    if (auto* gp = apvtsRef.getParameter (gainParamId))
+    {
+        gainAtt = std::make_unique<juce::ParameterAttachment> (*gp, [this] (float v)
+        {
+            gainDb = std::clamp (v, -12.0f, 12.0f);
+            repaint();
+        });
+        gainAtt->sendInitialUpdate();
+    }
+
+    if (auto* fp = apvtsRef.getParameter (freqParamId))
+    {
+        freqAtt = std::make_unique<juce::ParameterAttachment> (*fp, [this] (float v)
+        {
+            const int maxIdx = std::max (0, freqLabels.size() - 1);
+            freqIdx = std::clamp (static_cast<int> (std::round (v)), 0, maxIdx);
+            repaint();
+        });
+        freqAtt->sendInitialUpdate();
+    }
+}
+
+void LiveDualConcentricEqKnob::setFreqLabels (const juce::StringArray& newLabels)
+{
+    if (freqLabels == newLabels) return;
+    freqLabels = newLabels;
+    const int maxIdx = std::max (0, freqLabels.size() - 1);
+    freqIdx = std::clamp (freqIdx, 0, maxIdx);
+    repaint();
+}
+
+juce::Point<float> LiveDualConcentricEqKnob::getDialCentre() const noexcept
+{
+    auto b = getLocalBounds().toFloat();
+    b.removeFromTop (14.0f);
+    b.removeFromBottom (18.0f);
+    return { b.getCentreX(), b.getCentreY() + 2.0f };
+}
+
+float LiveDualConcentricEqKnob::getOuterRadius() const noexcept { return 34.0f; }
+float LiveDualConcentricEqKnob::getInnerRadius() const noexcept { return 21.5f; }
+
+float LiveDualConcentricEqKnob::freqIndexToAngle (int idx) const noexcept
+{
+    const int n = std::max (1, freqLabels.size());
+    if (n == 1) return 0.0f;
+    const float span = 2.18f;
+    const float frac = static_cast<float> (std::clamp (idx, 0, n - 1)) / static_cast<float> (n - 1);
+    return -span + frac * (2.0f * span);
+}
+
+int LiveDualConcentricEqKnob::findClickedFreqLabel (juce::Point<float> pt) const noexcept
+{
+    const auto c = getDialCentre();
+    const float outerR = getOuterRadius();
+    for (int i = 0; i < freqLabels.size(); ++i)
+    {
+        const float a = freqIndexToAngle (i);
+        const float lx = c.x + std::sin (a) * (outerR + 17.5f);
+        const float ly = c.y - std::cos (a) * (outerR + 15.5f);
+        if (juce::Rectangle<float> (lx - 18.0f, ly - 9.0f, 36.0f, 18.0f).contains (pt))
+            return i;
+    }
+    return -1;
+}
+
+void LiveDualConcentricEqKnob::paint (juce::Graphics& g)
+{
+    auto b = getLocalBounds().toFloat();
+    g.setColour (juce::Colour (0xff8fd4ff));
+    g.setFont (juce::Font (juce::FontOptions (9.2f).withStyle ("Bold")));
+    g.drawText (title, b.removeFromTop (14.0f), juce::Justification::centred);
+
+    auto readoutArea = b.removeFromBottom (18.0f);
+    const auto c = getDialCentre();
+    const float outerR = getOuterRadius();
+    const float innerR = getInnerRadius();
+
+    g.setFont (juce::Font (juce::FontOptions (8.2f).withStyle ("Bold")));
+    for (int i = 0; i < freqLabels.size(); ++i)
+    {
+        const float a = freqIndexToAngle (i);
+        const float sn = std::sin (a), cs = -std::cos (a);
+        const bool isSel = (i == freqIdx);
+
+        g.setColour (isSel ? juce::Colour (0xff64c2f5) : juce::Colour (0xff58687c));
+        const float dotR = isSel ? 2.1f : 1.4f;
+        g.fillEllipse (c.x + sn * (outerR + 6.0f) - dotR, c.y + cs * (outerR + 6.0f) - dotR, dotR * 2.0f, dotR * 2.0f);
+
+        const float lx = c.x + sn * (outerR + 18.0f);
+        const float ly = c.y + cs * (outerR + 15.5f);
+        g.setColour (isSel ? juce::Colour (0xfff2f8ff) : juce::Colour (0xff9eb0c4));
+        g.drawText (freqLabels[i], juce::Rectangle<float> (lx - 18.0f, ly - 6.0f, 36.0f, 12.0f), juce::Justification::centred);
+    }
+
+    g.setColour (juce::Colours::black.withAlpha (0.55f));
+    g.fillEllipse (c.x - outerR + 1.0f, c.y - outerR + 3.0f, outerR * 2.0f, outerR * 2.0f);
+
+    juce::ColourGradient outerGrad (juce::Colour (0xff414b57), c.x - outerR * 0.55f, c.y - outerR * 0.55f,
+                                    juce::Colour (0xff12161c), c.x + outerR * 0.65f, c.y + outerR * 0.65f, true);
+    g.setGradientFill (outerGrad);
+    g.fillEllipse (c.x - outerR, c.y - outerR, outerR * 2.0f, outerR * 2.0f);
+
+    constexpr int numNotches = 24;
+    for (int k = 0; k < numNotches; ++k)
+    {
+        const float a = static_cast<float> (k) * (juce::MathConstants<float>::twoPi / static_cast<float> (numNotches));
+        const float cs = std::cos (a), sn = std::sin (a);
+        g.setColour ((std::cos (a + 2.35f) > 0.0f) ? juce::Colours::white.withAlpha (0.14f) : juce::Colours::black.withAlpha (0.36f));
+        g.drawLine (c.x + cs * (innerR + 2.0f), c.y + sn * (innerR + 2.0f),
+                    c.x + cs * (outerR - 1.5f), c.y + sn * (outerR - 1.5f), 1.4f);
+    }
+
+    const bool outerLit = (hoverTarget == DragTarget::OuterFreq || dragTarget == DragTarget::OuterFreq);
+    g.setColour (outerLit ? juce::Colour (0xff7fd4ff) : juce::Colour (0xff5d6f84));
+    g.drawEllipse (c.x - outerR, c.y - outerR, outerR * 2.0f, outerR * 2.0f, outerLit ? 1.5f : 1.0f);
+
+    const float freqAngle = freqIndexToAngle (freqIdx);
+    juce::Path fin;
+    fin.addRoundedRectangle (-2.8f, -outerR - 3.2f, 5.6f, 11.5f, 2.0f);
+    fin.applyTransform (juce::AffineTransform::rotation (freqAngle).translated (c.x, c.y));
+    g.setColour (juce::Colour (0xff1c242e));
+    g.fillPath (fin);
+    g.setColour (juce::Colour (0xff64c2f5));
+    g.strokePath (fin, juce::PathStrokeType (1.0f));
+
+    juce::Path finLine;
+    finLine.addRoundedRectangle (-0.75f, -outerR - 2.0f, 1.5f, 7.5f, 0.7f);
+    finLine.applyTransform (juce::AffineTransform::rotation (freqAngle).translated (c.x, c.y));
+    g.setColour (juce::Colour (0xfff0f8ff));
+    g.fillPath (finLine);
+
+    const int innerDiam = static_cast<int> (std::round (innerR * 2.0f));
+    const auto& capImg = assets->getOrCreateKnobCapCache (innerDiam, LiveKnobStyle::EqInnerSteel);
+    const float drawSz = static_cast<float> (innerDiam) + 12.0f;
+    g.drawImage (capImg, juce::Rectangle<float> (c.x - drawSz * 0.5f, c.y - drawSz * 0.5f, drawSz, drawSz),
+                 juce::RectanglePlacement::stretchToFit);
+
+    const bool innerLit = (hoverTarget == DragTarget::InnerGain || dragTarget == DragTarget::InnerGain);
+    if (innerLit)
+    {
+        g.setColour (juce::Colour (0xff8fd4ff).withAlpha (0.85f));
+        g.drawEllipse (c.x - innerR, c.y - innerR, innerR * 2.0f, innerR * 2.0f, 1.3f);
+    }
+
+    constexpr float gainStart = -2.3561945f;
+    constexpr float gainEnd   =  2.3561945f;
+    const float gainNorm  = std::clamp ((gainDb + 12.0f) / 24.0f, 0.0f, 1.0f);
+    const float gainAngle = gainStart + gainNorm * (gainEnd - gainStart);
+
+    juce::Path gPtr;
+    gPtr.addRoundedRectangle (-1.4f, -innerR * 0.86f, 2.8f, innerR * 0.52f, 1.1f);
+    gPtr.applyTransform (juce::AffineTransform::rotation (gainAngle).translated (c.x, c.y));
+    g.setColour (juce::Colour (0xff0e131a));
+    g.fillPath (gPtr);
+
+    juce::Path gTip;
+    gTip.addRoundedRectangle (-0.7f, -innerR * 0.82f, 1.4f, innerR * 0.34f, 0.6f);
+    gTip.applyTransform (juce::AffineTransform::rotation (gainAngle).translated (c.x, c.y));
+    g.setColour (std::abs (gainDb) < 0.05f ? juce::Colour (0xfff2f8ff) : juce::Colour (0xff7fd4ff));
+    g.fillPath (gTip);
+
+    const juce::String signStr  = (gainDb > 0.04f ? "+" : "");
+    const juce::String freqTxt  = (freqIdx >= 0 && freqIdx < freqLabels.size()) ? freqLabels[freqIdx] : "";
+    const juce::String freqDisp = freqTxt.contains ("k") ? (freqTxt.replace ("k", " kHz")) : (freqTxt + " " + unitLabel);
+    const juce::String readout  = signStr + juce::String (gainDb, 1) + " dB  |  " + freqDisp;
+    g.setColour (juce::Colour (0xffd2deeb));
+    g.setFont (juce::Font (juce::FontOptions (8.8f).withStyle ("Bold")));
+    g.drawText (readout, readoutArea, juce::Justification::centred);
+}
+
+void LiveDualConcentricEqKnob::mouseMove (const juce::MouseEvent& e)
+{
+    const float d = e.position.getDistanceFrom (getDialCentre());
+    DragTarget next = DragTarget::None;
+    if (d <= getInnerRadius() + 1.5f)
+        next = DragTarget::InnerGain;
+    else if (d <= getOuterRadius() + 6.0f || findClickedFreqLabel (e.position) >= 0)
+        next = DragTarget::OuterFreq;
+
+    if (next != hoverTarget)
+    {
+        hoverTarget = next;
+        setMouseCursor (hoverTarget != DragTarget::None ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        repaint();
+    }
+}
+
+void LiveDualConcentricEqKnob::mouseExit (const juce::MouseEvent&)
+{
+    hoverTarget = DragTarget::None;
+    setMouseCursor (juce::MouseCursor::NormalCursor);
+    repaint();
+}
+
+void LiveDualConcentricEqKnob::mouseDown (const juce::MouseEvent& e)
+{
+    const int clickedLbl = findClickedFreqLabel (e.position);
+    if (clickedLbl >= 0 && freqAtt)
+    {
+        freqAtt->setValueAsCompleteGesture (static_cast<float> (clickedLbl));
+        return;
+    }
+
+    const float d = e.position.getDistanceFrom (getDialCentre());
+    dragStartX = e.position.x;
+    dragStartY = e.position.y;
+
+    if (d <= getInnerRadius() + 1.5f)
+    {
+        if (! gainAtt) return;
+        dragTarget = DragTarget::InnerGain;
+        dragStartGain = gainDb;
+        gainAtt->beginGesture();
+    }
+    else if (d <= getOuterRadius() + 8.0f)
+    {
+        if (! freqAtt) return;
+        dragTarget = DragTarget::OuterFreq;
+        dragStartFreq = freqIdx;
+        freqAtt->beginGesture();
+    }
+    repaint();
+}
+
+void LiveDualConcentricEqKnob::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragTarget == DragTarget::InnerGain && gainAtt)
+    {
+        const float sens = e.mods.isShiftDown() ? 920.0f : 420.0f;
+        const float deltaDb = ((dragStartY - e.position.y) / sens) * 24.0f;
+        float nextDb = std::clamp (dragStartGain + deltaDb, -12.0f, 12.0f);
+        if (std::abs (nextDb) < 0.14f) nextDb = 0.0f;
+        gainAtt->setValueAsPartOfGesture (nextDb);
+    }
+    else if (dragTarget == DragTarget::OuterFreq && freqAtt)
+    {
+        const float deltaPx = (e.position.x - dragStartX) + (dragStartY - e.position.y);
+        const int step = static_cast<int> (std::round (deltaPx / 26.0f));
+        const int maxIdx = std::max (0, freqLabels.size() - 1);
+        const int nextIdx = std::clamp (dragStartFreq + step, 0, maxIdx);
+        if (nextIdx != freqIdx)
+            freqAtt->setValueAsPartOfGesture (static_cast<float> (nextIdx));
+    }
+}
+
+void LiveDualConcentricEqKnob::mouseUp (const juce::MouseEvent&)
+{
+    if (dragTarget == DragTarget::InnerGain && gainAtt) gainAtt->endGesture();
+    else if (dragTarget == DragTarget::OuterFreq && freqAtt) freqAtt->endGesture();
+    dragTarget = DragTarget::None;
+    repaint();
+}
+
+void LiveDualConcentricEqKnob::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (e.position.getDistanceFrom (getDialCentre()) <= getInnerRadius() + 2.0f && gainAtt)
+        gainAtt->setValueAsCompleteGesture (0.0f);
+}
+
+void LiveDualConcentricEqKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (std::abs (wheel.deltaY) < 1e-4f) return;
+    if (e.position.getDistanceFrom (getDialCentre()) <= getInnerRadius() + 1.5f && gainAtt)
+        gainAtt->setValueAsCompleteGesture (std::clamp (gainDb + (wheel.deltaY > 0.0f ? 0.4f : -0.4f), -12.0f, 12.0f));
+    else if (freqAtt)
+    {
+        const int maxIdx = std::max (0, freqLabels.size() - 1);
+        freqAtt->setValueAsCompleteGesture (static_cast<float> (std::clamp (freqIdx + (wheel.deltaY > 0.0f ? 1 : -1), 0, maxIdx)));
+    }
+}
+
+//==============================================================================
+// MotionAnimatorPad (Visor 2D estilo Massive X + Dibujo Libre Custom Draw)
+//==============================================================================
+MotionAnimatorPad::MotionAnimatorPad (ShangriLiveStudioProcessor& proc)
+    : processor (proc)
+{
+    setOpaque (true);
+    pMotionOn    = proc.apvts.getRawParameterValue ("motionOn");
+    pMotionShape = proc.apvts.getRawParameterValue ("motionShape");
+    startTimerHz (24);
+}
+
+juce::Point<float> MotionAnimatorPad::padToNorm (juce::Point<float> pt) const noexcept
+{
+    const auto inner = getLocalBounds().toFloat().reduced (14.0f, 12.0f);
+    const float nx = std::clamp ((pt.x - inner.getCentreX()) / std::max (1.0f, inner.getWidth()  * 0.5f), -1.0f, 1.0f);
+    const float ny = std::clamp ((pt.y - inner.getCentreY()) / std::max (1.0f, inner.getHeight() * 0.5f), -1.0f, 1.0f);
+    return { nx, ny };
+}
+
+juce::Point<float> MotionAnimatorPad::normToPad (float nx, float ny, juce::Rectangle<float> inner) const noexcept
+{
+    return { inner.getCentreX() + nx * inner.getWidth() * 0.5f,
+             inner.getCentreY() + ny * inner.getHeight() * 0.5f };
+}
+
+void MotionAnimatorPad::timerCallback()
+{
+    if (! isShowing())
+        return;
+
+    const int shapeIdx = pMotionShape != nullptr ? std::clamp (static_cast<int> (pMotionShape->load (std::memory_order_relaxed)), 0, 12) : 7;
+    const bool active  = processor.isMotionAnimatorActive();
+    setMouseCursor (shapeIdx == 12 ? juce::MouseCursor::CrosshairCursor : juce::MouseCursor::NormalCursor);
+
+    float cx = 0.0f, cy = 0.0f;
+    processor.getMotionCursor (cx, cy);
+
+    const bool changed = (shapeIdx != lastShape) || (active != lastActive)
+                      || (active && (std::abs (cx - lastCurX) > 0.002f || std::abs (cy - lastCurY) > 0.002f));
+
+    if (active)
+    {
+        trailHead = (trailHead + 1) % TrailLen;
+        trail[static_cast<size_t> (trailHead)] = { cx, cy };
+        trailCount = std::min (TrailLen, trailCount + 1);
+    }
+    else
+    {
+        trailCount = 0;
+    }
+
+    if (changed)
+    {
+        lastShape = shapeIdx;
+        lastActive = active;
+        lastCurX = cx;
+        lastCurY = cy;
+        repaint();
+    }
+}
+
+void MotionAnimatorPad::mouseDown (const juce::MouseEvent& e)
+{
+    const int shapeIdx = pMotionShape != nullptr ? static_cast<int> (pMotionShape->load (std::memory_order_relaxed)) : 7;
+    if (shapeIdx != 12)
+    {
+        // Si el usuario intenta dibujar en el visor, cambia automaticamente a CUSTOM DRAW!
+        if (auto* p = processor.apvts.getParameter ("motionShape"))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 (12.0f));
+            p->endChangeGesture();
+        }
+    }
+    isDrawing = true;
+    rawDrawPts.clear();
+    rawDrawPts.push_back (padToNorm (e.position));
+    repaint();
+}
+
+void MotionAnimatorPad::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! isDrawing) return;
+    const auto pt = padToNorm (e.position);
+    if (rawDrawPts.empty() || rawDrawPts.back().getDistanceFrom (pt) > 0.025f)
+    {
+        rawDrawPts.push_back (pt);
+        repaint();
+    }
+}
+
+void MotionAnimatorPad::mouseUp (const juce::MouseEvent&)
+{
+    if (! isDrawing) return;
+    isDrawing = false;
+    commitDrawnCurve();
+    repaint();
+}
+
+void MotionAnimatorPad::commitDrawnCurve()
+{
+    if (rawDrawPts.size() < 3) return;
+
+    // Cierre suave: agrega el primer punto al final si quedo abierto para bucle continuo sin clics!
+    std::vector<juce::Point<float>> closed = rawDrawPts;
+    if (closed.front().getDistanceFrom (closed.back()) > 0.08f)
+        closed.push_back (closed.front());
+
+    std::vector<float> cumLen (closed.size(), 0.0f);
+    for (size_t i = 1; i < closed.size(); ++i)
+        cumLen[i] = cumLen[i - 1] + closed[i - 1].getDistanceFrom (closed[i]);
+
+    const float totalLen = cumLen.back();
+    if (totalLen < 1e-4f) return;
+
+    std::array<float, MotionCurveEval::CustomPoints> xs {}, ys {};
+    size_t seg = 0;
+    for (int k = 0; k < MotionCurveEval::CustomPoints; ++k)
+    {
+        const float target = (static_cast<float> (k) / static_cast<float> (MotionCurveEval::CustomPoints)) * totalLen;
+        while (seg + 1 < cumLen.size() - 1 && cumLen[seg + 1] < target)
+            ++seg;
+        const float segLen = std::max (1e-6f, cumLen[seg + 1] - cumLen[seg]);
+        const float f = std::clamp ((target - cumLen[seg]) / segLen, 0.0f, 1.0f);
+        xs[static_cast<size_t> (k)] = closed[seg].x + (closed[seg + 1].x - closed[seg].x) * f;
+        ys[static_cast<size_t> (k)] = closed[seg].y + (closed[seg + 1].y - closed[seg].y) * f;
+    }
+
+    // 2 pasadas de suavizado circular (elimina temblor del mouse manteniendo fidelidad de la forma)
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        auto sx = xs;
+        auto sy = ys;
+        for (int k = 0; k < MotionCurveEval::CustomPoints; ++k)
+        {
+            const auto prev = static_cast<size_t> ((k + MotionCurveEval::CustomPoints - 1) % MotionCurveEval::CustomPoints);
+            const auto cur  = static_cast<size_t> (k);
+            const auto next = static_cast<size_t> ((k + 1) % MotionCurveEval::CustomPoints);
+            xs[cur] = 0.25f * sx[prev] + 0.50f * sx[cur] + 0.25f * sx[next];
+            ys[cur] = 0.25f * sy[prev] + 0.50f * sy[cur] + 0.25f * sy[next];
+        }
+    }
+
+    processor.setCustomMotionCurve (xs, ys);
+}
+
+void MotionAnimatorPad::paint (juce::Graphics& g)
+{
+    auto area = getLocalBounds().toFloat();
+    g.fillAll (juce::Colour (0xff0c1016));
+
+    g.setColour (juce::Colour (0xff10161f));
+    g.fillRoundedRectangle (area.reduced (1.0f), 5.0f);
+
+    const auto inner = area.reduced (14.0f, 12.0f);
+
+    // Grilla de puntos estilo Massive X
+    g.setColour (juce::Colour (0xff3c4c60).withAlpha (0.45f));
+    for (int gy = 0; gy <= 6; ++gy)
+    {
+        const float y = inner.getY() + inner.getHeight() * (static_cast<float> (gy) / 6.0f);
+        for (int gx = 0; gx <= 10; ++gx)
+        {
+            const float x = inner.getX() + inner.getWidth() * (static_cast<float> (gx) / 10.0f);
+            g.fillEllipse (x - 0.9f, y - 0.9f, 1.8f, 1.8f);
+        }
+    }
+
+    // Ejes centrales sutiles
+    g.setColour (juce::Colour (0xff4c5e75).withAlpha (0.28f));
+    g.drawHorizontalLine (static_cast<int> (inner.getCentreY()), inner.getX(), inner.getRight());
+    g.drawVerticalLine   (static_cast<int> (inner.getCentreX()), inner.getY(), inner.getBottom());
+
+    const int shapeIdx = pMotionShape != nullptr ? std::clamp (static_cast<int> (pMotionShape->load (std::memory_order_relaxed)), 0, 12) : 7;
+    const bool mOn = (pMotionOn != nullptr) && (pMotionOn->load (std::memory_order_relaxed) >= 0.5f);
+
+    // Trazo vectorial completo de la figura actual (o trazo en vivo mientras dibuja)
+    juce::Path path;
+    if (isDrawing && rawDrawPts.size() >= 2)
+    {
+        const auto p0 = normToPad (rawDrawPts[0].x, rawDrawPts[0].y, inner);
+        path.startNewSubPath (p0);
+        for (size_t i = 1; i < rawDrawPts.size(); ++i)
+            path.lineTo (normToPad (rawDrawPts[i].x, rawDrawPts[i].y, inner));
+
+        g.setColour (juce::Colour (0xffffb85c));
+        g.strokePath (path, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+    else
+    {
+        constexpr int N = 128;
+        for (int i = 0; i <= N; ++i)
+        {
+            const float ph = static_cast<float> (i) / static_cast<float> (N);
+            float nx = 0.0f, ny = 0.0f;
+            processor.evaluateCurrentMotionShape (shapeIdx, ph, nx, ny);
+            const auto pt = normToPad (nx, ny, inner);
+            if (i == 0) path.startNewSubPath (pt);
+            else        path.lineTo (pt);
+        }
+
+        // Glow suave + linea principal
+        g.setColour ((mOn ? juce::Colour (0xfff2994a) : juce::Colour (0xff64c2f5)).withAlpha (mOn ? 0.24f : 0.14f));
+        g.strokePath (path, juce::PathStrokeType (4.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour ((mOn ? juce::Colour (0xffffb566) : juce::Colour (0xff7da4c4)).withAlpha (mOn ? 0.85f : 0.55f));
+        g.strokePath (path, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    // Estela luminosa y punto en tiempo real cuando 360° Motion esta ON
+    if (mOn && trailCount > 1 && ! isDrawing)
+    {
+        for (int k = 1; k < trailCount; ++k)
+        {
+            const int iPrev = (trailHead - k + TrailLen) % TrailLen;
+            const int iCur  = (trailHead - k + 1 + TrailLen) % TrailLen;
+            const auto pA = normToPad (trail[static_cast<size_t> (iPrev)].x, trail[static_cast<size_t> (iPrev)].y, inner);
+            const auto pB = normToPad (trail[static_cast<size_t> (iCur)].x,  trail[static_cast<size_t> (iCur)].y,  inner);
+            const float fade = 1.0f - (static_cast<float> (k) / static_cast<float> (trailCount));
+            g.setColour (juce::Colour (0xffff9f43).withAlpha (fade * 0.85f));
+            g.drawLine (pA.x, pA.y, pB.x, pB.y, 1.0f + fade * 2.4f);
+        }
+
+        const auto headPt = normToPad (lastCurX, lastCurY, inner);
+        g.setColour (juce::Colour (0xffff9f43).withAlpha (0.34f));
+        g.fillEllipse (headPt.x - 9.0f, headPt.y - 9.0f, 18.0f, 18.0f);
+        g.setColour (juce::Colour (0xffffd699));
+        g.fillEllipse (headPt.x - 3.6f, headPt.y - 3.6f, 7.2f, 7.2f);
+        g.setColour (juce::Colour (0xffff9f43));
+        g.drawEllipse (headPt.x - 6.5f, headPt.y - 6.5f, 13.0f, 13.0f, 1.1f);
+    }
+
+    // Indicador discreto de modo dibujo libre
+    if (shapeIdx == 12 && ! isDrawing)
+    {
+        g.setColour (juce::Colour (0xfff2a65a).withAlpha (0.78f));
+        g.setFont (juce::Font (juce::FontOptions (8.0f).withStyle ("Bold")));
+        g.drawText ("DRAG HERE TO DRAW PATH", area.reduced (6.0f, 4.0f).removeFromBottom (12.0f), juce::Justification::centredRight);
+    }
+
+    g.setColour (mOn ? juce::Colour (0xffe08a42).withAlpha (0.85f) : juce::Colour (0xff435368));
+    g.drawRoundedRectangle (area.reduced (1.0f), 5.0f, 1.1f);
+}
+
+//==============================================================================
+// MotionShapeSelector (12 figuras vectoriales Retina + boton ancho CUSTOM DRAW)
+//==============================================================================
+MotionShapeSelector::MotionShapeSelector (juce::AudioProcessorValueTreeState& apvtsRef)
+{
+    if (auto* p = apvtsRef.getParameter ("motionShape"))
+    {
+        shapeAtt = std::make_unique<juce::ParameterAttachment> (*p, [this] (float v)
+        {
+            selectedShape = std::clamp (static_cast<int> (std::round (v)), 0, 12);
+            repaint();
+        });
+        shapeAtt->sendInitialUpdate();
+    }
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+}
+
+juce::Rectangle<float> MotionShapeSelector::getCellRect (int idx) const noexcept
+{
+    const float w = static_cast<float> (getWidth());
+    const float h = static_cast<float> (getHeight());
+    constexpr float gap = 4.0f;
+    const float cellW = (w - gap * 4.0f) / 5.0f;
+    const float cellH = (h - gap * 2.0f) / 3.0f;
+
+    if (idx < 10)
+    {
+        const int row = idx / 5;
+        const int col = idx % 5;
+        return { col * (cellW + gap), row * (cellH + gap), cellW, cellH };
+    }
+    if (idx == 10 || idx == 11)
+    {
+        const int col = idx - 10;
+        return { col * (cellW + gap), 2.0f * (cellH + gap), cellW, cellH };
+    }
+    // 12: CUSTOM DRAW ocupa las 3 columnas derechas de la fila 3
+    return { 2.0f * (cellW + gap), 2.0f * (cellH + gap), cellW * 3.0f + gap * 2.0f, cellH };
+}
+
+int MotionShapeSelector::hitTestCell (juce::Point<float> pt) const noexcept
+{
+    for (int i = 0; i < 13; ++i)
+        if (getCellRect (i).contains (pt))
+            return i;
+    return -1;
+}
+
+void MotionShapeSelector::paint (juce::Graphics& g)
+{
+    for (int i = 0; i < 13; ++i)
+    {
+        const auto r = getCellRect (i);
+        const bool sel = (i == selectedShape);
+        const bool hov = (i == hoveredShape);
+
+        g.setColour (sel ? juce::Colour (0xff4d2b12) : (hov ? juce::Colour (0xff232c38) : juce::Colour (0xff151b24)));
+        g.fillRoundedRectangle (r, 4.0f);
+        g.setColour (sel ? juce::Colour (0xfff2994a) : (hov ? juce::Colour (0xff647890) : juce::Colour (0xff3c4a5c)));
+        g.drawRoundedRectangle (r, 4.0f, sel ? 1.4f : 0.9f);
+
+        if (i < 12)
+        {
+            const auto iconR = r.reduced (8.0f, 5.5f);
+            juce::Path p;
+            constexpr int N = 48;
+            for (int k = 0; k <= N; ++k)
+            {
+                const float ph = static_cast<float> (k) / static_cast<float> (N);
+                float nx = 0.0f, ny = 0.0f;
+                MotionCurveEval::evaluatePreset (i, ph, nx, ny);
+                const float px = iconR.getCentreX() + nx * iconR.getWidth() * 0.48f;
+                const float py = iconR.getCentreY() + ny * iconR.getHeight() * 0.48f;
+                if (k == 0) p.startNewSubPath (px, py);
+                else        p.lineTo (px, py);
+            }
+            g.setColour (sel ? juce::Colour (0xffffd699) : juce::Colour (0xffb8cadb));
+            g.strokePath (p, juce::PathStrokeType (sel ? 1.55f : 1.15f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        else
+        {
+            // Icono de lapiz + etiqueta CUSTOM DRAW
+            const float lx = r.getX() + 14.0f;
+            const float cy = r.getCentreY();
+            juce::Path pen;
+            pen.startNewSubPath (lx - 4.0f, cy + 5.0f);
+            pen.lineTo (lx + 4.0f, cy - 5.0f);
+            pen.lineTo (lx + 7.0f, cy - 2.5f);
+            pen.lineTo (lx - 1.0f, cy + 7.0f);
+            pen.closeSubPath();
+            g.setColour (sel ? juce::Colour (0xffffc875) : juce::Colour (0xff9eb4cc));
+            g.strokePath (pen, juce::PathStrokeType (1.2f));
+
+            g.setColour (sel ? juce::Colour (0xffffebd6) : juce::Colour (0xffc8d8e8));
+            g.setFont (juce::Font (juce::FontOptions (8.8f).withStyle ("Bold")));
+            g.drawText ("CUSTOM DRAW", r.withTrimmedLeft (22.0f), juce::Justification::centred);
+        }
+    }
+}
+
+void MotionShapeSelector::mouseMove (const juce::MouseEvent& e)
+{
+    const int h = hitTestCell (e.position);
+    if (h != hoveredShape) { hoveredShape = h; repaint(); }
+}
+
+void MotionShapeSelector::mouseExit (const juce::MouseEvent&)
+{
+    if (hoveredShape != -1) { hoveredShape = -1; repaint(); }
+}
+
+void MotionShapeSelector::mouseDown (const juce::MouseEvent& e)
+{
+    const int hit = hitTestCell (e.position);
+    if (hit >= 0 && shapeAtt)
+        shapeAtt->setValueAsCompleteGesture (static_cast<float> (hit));
+}
+
+//==============================================================================
+// AnalogVuMeter
 //==============================================================================
 AnalogVuMeter::AnalogVuMeter (ShangriLiveStudioProcessor& proc) : processor (proc)
 {
@@ -701,32 +1750,38 @@ void AnalogVuMeter::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-// Live4MicStagePad (Opaco + Punteros cacheados + 15 Hz + pausa isShowing())
+// Live4MicStagePad (Opaco + 15 Hz + Estela 360° Motion en tiempo real)
 //==============================================================================
 Live4MicStagePad::Live4MicStagePad (ShangriLiveStudioProcessor& proc)
     : processor (proc), apvts (proc.apvts)
 {
     setOpaque (true);
 
-    pRoomOn      = apvts.getRawParameterValue ("roomOn");
-    pPhaseAlign  = apvts.getRawParameterValue ("phaseAlign");
-    pMainStereo  = apvts.getRawParameterValue ("mainStereo");
-    pMode        = apvts.getRawParameterValue ("mode");
-    pRoom        = apvts.getRawParameterValue ("room");
-    pWalls       = apvts.getRawParameterValue ("walls");
-    pSource      = apvts.getRawParameterValue ("source");
-    pMonitorType = apvts.getRawParameterValue ("monitorType");
-    pPairSpread  = apvts.getRawParameterValue ("pairSpread");
+    pRoomOn       = apvts.getRawParameterValue ("roomOn");
+    pPhaseAlign   = apvts.getRawParameterValue ("phaseAlign");
+    pMainStereo   = apvts.getRawParameterValue ("mainStereo");
+    pMode         = apvts.getRawParameterValue ("mode");
+    pRoom         = apvts.getRawParameterValue ("room");
+    pWalls        = apvts.getRawParameterValue ("walls");
+    pSource       = apvts.getRawParameterValue ("source");
+    pMonitorType  = apvts.getRawParameterValue ("monitorType");
+    pPairSpread   = apvts.getRawParameterValue ("pairSpread");
+    pMotionOn     = apvts.getRawParameterValue ("motionOn");
+    pMotionShape  = apvts.getRawParameterValue ("motionShape");
+    pMotionMirror = apvts.getRawParameterValue ("motionMirror");
+    pMotionDepthX = apvts.getRawParameterValue ("motionDepthX");
+    pMotionDepthY = apvts.getRawParameterValue ("motionDepthY");
 
     for (size_t i = 0; i < 4; ++i)
     {
         const juce::String pfx = "mic" + juce::String (static_cast<int> (i) + 1);
-        pMicX[i]    = apvts.getRawParameterValue (pfx + "X");
-        pMicY[i]    = apvts.getRawParameterValue (pfx + "Y");
-        pMicGain[i] = apvts.getRawParameterValue (pfx + "Gain");
+        pMicX[i]      = apvts.getRawParameterValue (pfx + "X");
+        pMicY[i]      = apvts.getRawParameterValue (pfx + "Y");
+        pMicGain[i]   = apvts.getRawParameterValue (pfx + "Gain");
+        pMotionMic[i] = apvts.getRawParameterValue ("motionMic" + juce::String (static_cast<int> (i) + 1));
     }
 
-    startTimerHz (15);
+    startTimerHz (20);
 }
 
 Live4MicStagePad::~Live4MicStagePad()
@@ -776,24 +1831,39 @@ void Live4MicStagePad::endDragGesture()
     dragGestureLinked = false;
 }
 
+void Live4MicStagePad::getEffectiveMicCoords (int idx, float& outX, float& outY) const noexcept
+{
+    const auto i = static_cast<size_t> (std::clamp (idx, 0, 3));
+    if (processor.isMotionAnimatorActive())
+    {
+        processor.getAnimatedMicPos (idx, outX, outY);
+    }
+    else
+    {
+        outX = loadP (pMicX[i]);
+        outY = loadP (pMicY[i]);
+    }
+}
+
 Live4MicStagePad::VisualSnapshot Live4MicStagePad::captureSnapshot() const
 {
     VisualSnapshot s;
-    s.roomOn     = loadP (pRoomOn) >= 0.5f;
-    s.phaseSafe  = loadP (pPhaseAlign) >= 0.5f;
-    s.mainStereo = loadP (pMainStereo) >= 0.5f;
-    s.modeIdx    = static_cast<int> (loadP (pMode));
-    s.roomIdx    = static_cast<int> (loadP (pRoom));
-    s.wallsLive  = static_cast<int> (loadP (pWalls));
-    s.sourceIdx  = static_cast<int> (loadP (pSource));
-    s.monitorIdx = static_cast<int> (loadP (pMonitorType));
-    s.soloMask   = processor.getSoloMask();
-    s.pairSpread = loadP (pPairSpread);
+    s.roomOn      = loadP (pRoomOn) >= 0.5f;
+    s.phaseSafe   = loadP (pPhaseAlign) >= 0.5f;
+    s.mainStereo  = loadP (pMainStereo) >= 0.5f;
+    s.motionOn    = processor.isMotionAnimatorActive();
+    s.modeIdx     = static_cast<int> (loadP (pMode));
+    s.roomIdx     = static_cast<int> (loadP (pRoom));
+    s.wallsLive   = static_cast<int> (loadP (pWalls));
+    s.sourceIdx   = static_cast<int> (loadP (pSource));
+    s.monitorIdx  = static_cast<int> (loadP (pMonitorType));
+    s.motionShape = static_cast<int> (loadP (pMotionShape));
+    s.soloMask    = processor.getSoloMask();
+    s.pairSpread  = loadP (pPairSpread);
 
     for (size_t i = 0; i < 4; ++i)
     {
-        s.x[i] = loadP (pMicX[i]);
-        s.y[i] = loadP (pMicY[i]);
+        getEffectiveMicCoords (static_cast<int> (i), s.x[i], s.y[i]);
         s.g[i] = loadP (pMicGain[i]);
     }
     return s;
@@ -842,27 +1912,28 @@ void Live4MicStagePad::centerStand (int idx)
     }
 }
 
-juce::Point<float> Live4MicStagePad::getStandBasePos (int idx, juce::Rectangle<float> area) const
+juce::Point<float> Live4MicStagePad::coordsToStagePos (float mx, float my, int roomIdx, juce::Rectangle<float> area) const noexcept
 {
-    const auto i = static_cast<size_t> (std::clamp (idx, 0, 3));
-    const float mx = loadP (pMicX[i]);
-    const float my = loadP (pMicY[i]);
-    const int roomIdx = std::clamp (static_cast<int> (loadP (pRoom)), 0, 2);
-    const auto geom = getVenueGeometry (roomIdx);
-
+    const auto geom = getVenueGeometry (std::clamp (roomIdx, 0, 2));
     const float yTop  = area.getY() + area.getHeight() * geom.yTopRatio;
     const float yBot  = area.getY() + area.getHeight() * geom.yBotRatio;
     const float sy    = juce::jmap (my, 0.0f, 1.0f, yTop, yBot);
     const float halfW = juce::jmap (my, 0.0f, 1.0f, area.getWidth() * geom.backHalfW, area.getWidth() * geom.frontHalfW);
-    const float sx    = area.getCentreX() + mx * halfW;
-    return { sx, sy };
+    return { area.getCentreX() + mx * halfW, sy };
+}
+
+juce::Point<float> Live4MicStagePad::getStandBasePos (int idx, juce::Rectangle<float> area) const
+{
+    float mx = 0.0f, my = 0.0f;
+    getEffectiveMicCoords (idx, mx, my);
+    return coordsToStagePos (mx, my, static_cast<int> (loadP (pRoom)), area);
 }
 
 float Live4MicStagePad::getStandScale (int idx) const
 {
-    const float my = loadP (pMicY[static_cast<size_t> (std::clamp (idx, 0, 3))]);
-    const int roomIdx = std::clamp (static_cast<int> (loadP (pRoom)), 0, 2);
-    const auto geom = getVenueGeometry (roomIdx);
+    float mx = 0.0f, my = 0.0f;
+    getEffectiveMicCoords (idx, mx, my);
+    const auto geom = getVenueGeometry (std::clamp (static_cast<int> (loadP (pRoom)), 0, 2));
     return juce::jmap (my, 0.0f, 1.0f, geom.minScale, geom.maxScale);
 }
 
@@ -944,7 +2015,7 @@ int Live4MicStagePad::findTargetStand (juce::Point<float> pt, juce::Rectangle<fl
     return best;
 }
 
-void Live4MicStagePad::drawAmpFallback (juce::Graphics& g, float cx, float floorY, int sourceIdx, float scale, float alpha) const
+void Live4MicStagePad::drawAmpFallback (juce::Graphics& g, float cx, float floorY, int sourceIdx, int monitorIdx, bool mainStereo, float scale, float alpha) const
 {
     auto drawCabinet = [&] (float x, float y, float w, float h, juce::Colour tolex, juce::Colour grille, int speakers)
     {
@@ -976,9 +2047,53 @@ void Live4MicStagePad::drawAmpFallback (juce::Graphics& g, float cx, float floor
         drawCabinet (cx - 42.0f * scale, floorY, 58.0f * scale, 48.0f * scale, juce::Colour (0xff1d2128), juce::Colour (0xff5d6978), 1);
         drawCabinet (cx + 42.0f * scale, floorY, 58.0f * scale, 48.0f * scale, juce::Colour (0xff1d2128), juce::Colour (0xff5d6978), 1);
     }
-    else
+    else if (sourceIdx == 6)
     {
         drawCabinet (cx, floorY, 72.0f * scale, 66.0f * scale, juce::Colour (0xff171a20), juce::Colour (0xff363d47), 2);
+    }
+    else if (sourceIdx == 7) // Line / Direct DI fallback
+    {
+        const float w = 72.0f * scale, h = 24.0f * scale;
+        g.setColour (juce::Colour (0xff161b22).withAlpha (alpha));
+        g.fillRoundedRectangle (cx - w * 0.5f, floorY - h, w, h, 3.0f * scale);
+        g.setColour (juce::Colour (0xff64c2f5).withAlpha (0.85f * alpha));
+        g.drawRoundedRectangle (cx - w * 0.5f, floorY - h, w, h, 3.0f * scale, 1.1f);
+        g.setColour (juce::Colour (0xffffb85c).withAlpha (0.95f * alpha));
+        g.fillEllipse (cx + w * 0.28f, floorY - h * 0.65f, 4.5f * scale, 4.5f * scale);
+    }
+    else if (sourceIdx == 8) // FRFR Cab fallback (White 12" or Dark 15")
+    {
+        const bool isBass15 = (monitorIdx == 1);
+        const auto bodyCol = isBass15 ? juce::Colour (0xff1c2026) : juce::Colour (0xffe4e8ed);
+        const float w = (isBass15 ? 72.0f : 62.0f) * scale;
+        const float h = (isBass15 ? 62.0f : 52.0f) * scale;
+        if (mainStereo)
+        {
+            drawCabinet (cx - 42.0f * scale, floorY, w * 0.90f, h * 0.92f, bodyCol, juce::Colour (0xff2b3038), 1);
+            drawCabinet (cx + 42.0f * scale, floorY, w * 0.90f, h * 0.92f, bodyCol, juce::Colour (0xff2b3038), 1);
+        }
+        else
+        {
+            drawCabinet (cx, floorY, w, h, bodyCol, juce::Colour (0xff2b3038), 1);
+        }
+    }
+    else if (sourceIdx == 9) // PA Line Array + Subs fallback
+    {
+        // 4 Dual-18 Subs al centro + 2 torres colgantes L/R
+        drawCabinet (cx - 32.0f * scale, floorY, 58.0f * scale, 34.0f * scale, juce::Colour (0xff151920), juce::Colour (0xff2c333d), 2);
+        drawCabinet (cx + 32.0f * scale, floorY, 58.0f * scale, 34.0f * scale, juce::Colour (0xff151920), juce::Colour (0xff2c333d), 2);
+        for (int side : { -1, 1 })
+        {
+            const float ax = cx + static_cast<float> (side) * 76.0f * scale;
+            for (int box = 0; box < 5; ++box)
+            {
+                const float by = floorY - (54.0f + static_cast<float> (box) * 14.0f) * scale;
+                g.setColour (juce::Colour (0xff1a1f27).withAlpha (alpha));
+                g.fillRoundedRectangle (ax - 16.0f * scale, by, 32.0f * scale, 11.5f * scale, 2.0f);
+                g.setColour (juce::Colour (0xff64c2f5).withAlpha (0.55f * alpha));
+                g.drawRoundedRectangle (ax - 16.0f * scale, by, 32.0f * scale, 11.5f * scale, 2.0f, 0.9f);
+            }
+        }
     }
 }
 
@@ -993,47 +2108,62 @@ void Live4MicStagePad::drawTipsOverlay (juce::Graphics& g, juce::Rectangle<float
     g.setColour (juce::Colour (0xff5cb8ed));
     g.drawRoundedRectangle (card, 6.0f, 1.3f);
 
-    static const std::array<juce::String, 7> titles {
+    static const std::array<juce::String, 10> titles {
         "LIVE TIPS: VOCALS (FOH)",
         "LIVE TIPS: DRUMS (ARENA)",
         "LIVE TIPS: ENSEMBLE / BAND",
         "LIVE TIPS: PA / MONITORS",
         "LIVE TIPS: GUITAR MONO",
         "LIVE TIPS: GUITAR STEREO",
-        "LIVE TIPS: BASS RIG"
+        "LIVE TIPS: BASS RIG",
+        "LIVE TIPS: LINE / DIRECT (NAM)",
+        "LIVE TIPS: FRFR CAB (RIGS)",
+        "LIVE TIPS: PA LINE ARRAY + SUBS"
     };
 
-    static const std::array<juce::String, 7> bodies {
+    static const std::array<juce::String, 10> bodies {
         "1. Rock Slap: Enable LIVE CONCERT FX (Slap + Throw, 85-105ms).\n"
-        "2. FOH Depth: 1:STAGE CLOSE + 2:FOH PAIR + DE-MUD ON for clean lyrics.\n"
-        "3. Stadium Chorus: Raise 3:SHOTGUN L + 4:SHOTGUN R linked.",
+        "2. Clean Bloom: Raise STAGE ATTACK so arena swells behind lyrics.\n"
+        "3. Close Crush: Use PAR ROUTE = Close Mic for NY punch + open hall.",
 
-        "1. Live Punch: 1:STAGE CLOSE Stereo + 2:FOH PAIR + API 550A EQ.\n"
-        "2. Arena Smash: Enable PAR CRUSH routed to Stage Mics.\n"
-        "3. Stadium Tail: Push SHOTGUN L/R back with AIR / TAIL open.",
+        "1. Live Punch: 1:CLOSE Stereo + 2:FOH + API 550A (5 real freqs).\n"
+        "2. Transient-Safe Arena: Raise STAGE ATTACK to keep snare crack dry.\n"
+        "3. 360 Orbit: Open 360 MOTION tab on Mics 2-4 to swirl the hall!",
 
-        "1. Live Broadcast: 1:STAGE CLOSE + 2:FOH PAIR centered in Concert Hall.\n"
-        "2. Wide Balcony: Add linked SHOTGUN L/R at the sides.\n"
-        "3. Glue: Try Routing 'Stage / FX -> Comp-EQ' with Mastering Tube.",
+        "1. 360 Butterfly: Turn 360 MOTION ON (Infinity) for orbiting synths.\n"
+        "2. Floating Phaser: PHASE SAFE OFF + Mic 2 close in F<->B motion.\n"
+        "3. Custom Draw: Click CUSTOM DRAW and sketch your own path with mouse!",
 
         "1. PA Throw: Select JBL PA Wedge + Venue or Stadium.\n"
         "2. Controlled Bounce: Keep FOH PAIR low and DE-MUD enabled.\n"
         "3. Wide Crowd: Blend SHOTGUN L/R for realistic arena dispersion.",
 
-        "1. Stage Bite: 1:STAGE CLOSE near cab + Neve Drive at 30%.\n"
-        "2. Club Air: Add 2:FOH PAIR in Venue for live room sustain.\n"
+        "1. Stage Bite: 1:CLOSE near cab + Neve Drive at 30%.\n"
+        "2. Variable Haas: PHASE SAFE OFF, Mic 1 Left + Mic 4 animated F<->B.\n"
         "3. Solo Throw: Enable LIVE CONCERT FX (Arena Throw) on lead parts.",
 
-        "1. Stereo Rig: Enable CLOSE STEREO + open FOH PAIR WIDE.\n"
+        "1. Stereo Rig: Enable CLOSE STEREO + open FOH WIDE.\n"
         "2. Arena Wall: Add linked SHOTGUN L/R in Concert or Stadium.\n"
-        "3. Lush Tail: Subtle Chamber 8 + Slap + Throw.",
+        "3. 360 Swirl: Animate Mics 3+4 with MIRROR ON for balanced motion.",
 
-        "1. Tight Sub: 1:STAGE CLOSE centered + Comp SC FILTER ON.\n"
-        "2. Live Weight: Subtle FOH PAIR with EQ HPF at 40-50Hz.\n"
-        "3. Clean Low-End: Keep PHASE SAFE locked on all stands."
+        "1. Tight Sub: 1:CLOSE centered + Comp SC FILTER ON.\n"
+        "2. Live Weight: Subtle FOH PAIR + Pultec 30/60 Hz low boost.\n"
+        "3. Clean Low-End: Keep PHASE SAFE locked on all stands.",
+
+        "1. Zero Double-Cab: Flat 20Hz-20kHz path for NAM/IR & synths.\n"
+        "2. Mono or Stereo: Toggle CLOSE STEREO to match your pedalboard.\n"
+        "3. Console + FX Only: Turn STAGE OFF for pure FOH EQ/Comp/Slap.",
+
+        "1. Real Stage FRFR: Choose FRFR Guitar 12\", Bass 15\" or Studio Flat.\n"
+        "2. Stereo FRFR Rig: Turn CLOSE STEREO ON for dual FRFR cabinets!\n"
+        "3. Off-Axis Smooth: Drag 1:CLOSE sideways to soften digital fizz.",
+
+        "1. Stadium FOH: Massive dual-18 sub coupling + line-array throw.\n"
+        "2. Full-Mix Listening: Enable CLOSE STEREO + EQ/Comp bypassed.\n"
+        "3. Arena Depth: Raise STAGE ATTACK + SHOTGUN L/R in Stadium 65m."
     };
 
-    const size_t idx = static_cast<size_t> (std::clamp (sourceIdx, 0, 6));
+    const size_t idx = static_cast<size_t> (std::clamp (sourceIdx, 0, 9));
     auto inner = card.reduced (9.0f, 7.0f);
 
     g.setColour (juce::Colour (0xff7fd4ff));
@@ -1054,7 +2184,7 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     const int modeIdx     = static_cast<int> (loadP (pMode));
     const int roomIdx     = std::clamp (static_cast<int> (loadP (pRoom)), 0, 2);
     const int wallsLive   = static_cast<int> (loadP (pWalls));
-    const int sourceIdx   = static_cast<int> (loadP (pSource));
+    const int sourceIdx   = std::clamp (static_cast<int> (loadP (pSource)), 0, 9);
     const int monitorIdx  = static_cast<int> (loadP (pMonitorType));
     const bool phaseOk    = loadP (pPhaseAlign) >= 0.5f;
     const bool mainStereo = loadP (pMainStereo) >= 0.5f;
@@ -1085,7 +2215,7 @@ void Live4MicStagePad::paint (juce::Graphics& g)
 
     const float stageAlpha = roomIsOn ? 1.0f : 0.35f;
     const float srcFloorX = area.getCentreX();
-    const bool isCabinetSource = (sourceIdx >= 4);
+    const bool isCabinetSource = (sourceIdx >= 4 && sourceIdx != 9);
     const bool isConcert = (roomIdx == 1);
     const bool isStadium = (roomIdx == 2);
 
@@ -1099,49 +2229,167 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     if (isConcert && sourceIdx == 1)
         roomScale *= 0.88f;
 
-    const size_t sIdx = static_cast<size_t> (std::clamp (sourceIdx, 0, 6));
-    const auto& srcImg = assets->sourceImgs[sIdx];
-    if (srcImg.isValid())
+    // Dibujo de la fuente sobre el escenario (incluye Line/Direct, FRFR Mono/Stereo y PA Line Array + Subs!)
+    if (sourceIdx < 7)
     {
-        static constexpr std::array<float, 7> srcHeightRatios { 0.33f, 0.36f, 0.37f, 0.31f, 0.19f, 0.24f, 0.30f };
-        static constexpr std::array<float, 7> srcBottomMargin { 0.04f, 0.05f, 0.10f, 0.05f, 0.15f, 0.27f, 0.06f };
+        const auto sIdx = static_cast<size_t> (sourceIdx);
+        const auto& srcImg = assets->sourceImgs[sIdx];
+        if (srcImg.isValid())
+        {
+            static constexpr std::array<float, 7> srcHeightRatios { 0.33f, 0.36f, 0.37f, 0.31f, 0.19f, 0.24f, 0.30f };
+            static constexpr std::array<float, 7> srcBottomMargin { 0.04f, 0.05f, 0.10f, 0.05f, 0.15f, 0.27f, 0.06f };
 
-        const float drawH  = area.getHeight() * srcHeightRatios[sIdx] * roomScale;
-        const float aspect = static_cast<float> (srcImg.getWidth()) / std::max (1.0f, static_cast<float> (srcImg.getHeight()));
-        const float drawW  = drawH * aspect;
-        const float yNudge = drawH * srcBottomMargin[sIdx];
+            const float drawH  = area.getHeight() * srcHeightRatios[sIdx] * roomScale;
+            const float aspect = static_cast<float> (srcImg.getWidth()) / std::max (1.0f, static_cast<float> (srcImg.getHeight()));
+            const float drawW  = drawH * aspect;
+            const float yNudge = drawH * srcBottomMargin[sIdx];
 
-        const float shadowW = std::clamp (drawW * 0.62f, 26.0f, 108.0f);
-        const float shadowH = std::clamp (shadowW * 0.10f, 4.0f, 9.0f);
-        g.setColour (juce::Colours::black.withAlpha (0.30f * stageAlpha));
-        g.fillEllipse (srcFloorX - shadowW * 0.5f, srcFloorY - shadowH * 0.45f, shadowW, shadowH);
+            const float shadowW = std::clamp (drawW * 0.62f, 26.0f, 108.0f);
+            const float shadowH = std::clamp (shadowW * 0.10f, 4.0f, 9.0f);
+            g.setColour (juce::Colours::black.withAlpha (0.30f * stageAlpha));
+            g.fillEllipse (srcFloorX - shadowW * 0.5f, srcFloorY - shadowH * 0.45f, shadowW, shadowH);
 
-        juce::Rectangle<float> srcDest (srcFloorX - drawW * 0.5f, srcFloorY - drawH + yNudge, drawW, drawH);
-        g.setOpacity (stageAlpha);
-        g.drawImage (srcImg, srcDest, juce::RectanglePlacement::stretchToFit);
-        g.setOpacity (1.0f);
+            juce::Rectangle<float> srcDest (srcFloorX - drawW * 0.5f, srcFloorY - drawH + yNudge, drawW, drawH);
+            g.setOpacity (stageAlpha);
+            g.drawImage (srcImg, srcDest, juce::RectanglePlacement::stretchToFit);
+            g.setOpacity (1.0f);
+        }
+        else if (sourceIdx >= 4)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.30f * stageAlpha));
+            g.fillEllipse (srcFloorX - 42.0f * roomScale, srcFloorY - 4.0f, 84.0f * roomScale, 8.0f);
+            drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, sourceIdx, monitorIdx, mainStereo, roomScale, stageAlpha);
+        }
     }
-    else if (sourceIdx >= 4)
+    else if (sourceIdx == 7) // Line / Direct
     {
-        g.setColour (juce::Colours::black.withAlpha (0.30f * stageAlpha));
-        g.fillEllipse (srcFloorX - 42.0f * roomScale, srcFloorY - 4.0f, 84.0f * roomScale, 8.0f);
-        drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, sourceIdx, roomScale, stageAlpha);
+        if (assets->lineDirectImg.isValid())
+        {
+            const float drawH  = area.getHeight() * 0.14f * roomScale;
+            const float aspect = static_cast<float> (assets->lineDirectImg.getWidth()) / std::max (1.0f, static_cast<float> (assets->lineDirectImg.getHeight()));
+            const float drawW  = drawH * aspect;
+            g.setColour (juce::Colours::black.withAlpha (0.34f * stageAlpha));
+            g.fillEllipse (srcFloorX - drawW * 0.48f, srcFloorY - 3.5f, drawW * 0.96f, 7.0f);
+            g.setOpacity (stageAlpha);
+            g.drawImage (assets->lineDirectImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, srcFloorY - drawH + 2.0f, drawW, drawH),
+                         juce::RectanglePlacement::stretchToFit);
+            g.setOpacity (1.0f);
+        }
+        else
+        {
+            drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, 7, monitorIdx, mainStereo, roomScale, stageAlpha);
+        }
+    }
+    else if (sourceIdx == 8) // FRFR Cab (1 cab en Mono, 2 gabinetes lado a lado en CLOSE STEREO!)
+    {
+        const bool isBass15 = (monitorIdx == 1);
+        const auto& frfrImg = (isBass15 && assets->frfrBassImg.isValid()) ? assets->frfrBassImg
+                            : (assets->frfrGuitarImg.isValid() ? assets->frfrGuitarImg : assets->frfrBassImg);
+        if (frfrImg.isValid())
+        {
+            const float drawH  = area.getHeight() * (isBass15 ? 0.25f : 0.21f) * roomScale;
+            const float aspect = static_cast<float> (frfrImg.getWidth()) / std::max (1.0f, static_cast<float> (frfrImg.getHeight()));
+            const float drawW  = drawH * aspect;
+
+            auto drawOneFrfr = [&] (float cxPos, float w, float h)
+            {
+                g.setColour (juce::Colours::black.withAlpha (0.34f * stageAlpha));
+                g.fillEllipse (cxPos - w * 0.48f, srcFloorY - 3.5f, w * 0.96f, 7.5f);
+                g.setOpacity (stageAlpha);
+                g.drawImage (frfrImg, juce::Rectangle<float> (cxPos - w * 0.5f, srcFloorY - h + 2.0f, w, h),
+                             juce::RectanglePlacement::stretchToFit);
+                g.setOpacity (1.0f);
+            };
+
+            if (mainStereo)
+            {
+                const float gapX = drawW * 0.64f;
+                drawOneFrfr (srcFloorX - gapX, drawW * 0.92f, drawH * 0.92f);
+                drawOneFrfr (srcFloorX + gapX, drawW * 0.92f, drawH * 0.92f);
+            }
+            else
+            {
+                drawOneFrfr (srcFloorX, drawW, drawH);
+            }
+        }
+        else
+        {
+            drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, 8, monitorIdx, mainStereo, roomScale, stageAlpha);
+        }
+    }
+    else if (sourceIdx == 9) // PA Line Array + Subs
+    {
+        if (assets->paLineArrayImg.isValid())
+        {
+            const float paScale = isStadium ? 0.58f : (isConcert ? 0.80f : 0.88f);
+            const float drawH  = area.getHeight() * 0.52f * paScale;
+            const float aspect = static_cast<float> (assets->paLineArrayImg.getWidth()) / std::max (1.0f, static_cast<float> (assets->paLineArrayImg.getHeight()));
+            const float drawW  = drawH * aspect;
+            g.setColour (juce::Colours::black.withAlpha (0.36f * stageAlpha));
+            g.fillEllipse (srcFloorX - drawW * 0.34f, srcFloorY - 4.0f, drawW * 0.68f, 9.0f);
+            g.setOpacity (stageAlpha);
+            g.drawImage (assets->paLineArrayImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, srcFloorY - drawH + 4.0f, drawW, drawH),
+                         juce::RectanglePlacement::stretchToFit);
+            g.setOpacity (1.0f);
+        }
+        else
+        {
+            drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, 9, monitorIdx, mainStereo, roomScale, stageAlpha);
+        }
     }
 
-    static const std::array<juce::String, 7> srcLabels {
+    static const std::array<juce::String, 10> srcLabels {
         "SOURCE: VOCALS", "SOURCE: DRUMS", "SOURCE: ENSEMBLE", "PA / MONITORS",
-        "GUITAR CAB (MONO)", "GUITAR CAB (STEREO)", "BASS AMP (LOW END)"
+        "GUITAR CAB (MONO)", "GUITAR CAB (STEREO)", "BASS AMP (LOW END)",
+        "LINE / DIRECT", "FRFR CAB", "PA LINE ARRAY + SUBS"
     };
-    juce::String srcLbl = srcLabels[sIdx];
+    juce::String srcLbl = srcLabels[static_cast<size_t> (sourceIdx)];
     if (sourceIdx == 3)
         srcLbl = (monitorIdx == 0 ? "PA: ALTEC MAIN" : (monitorIdx == 1 ? "PA: NS-10 NEAR" : "PA: JBL WEDGE"));
+    else if (sourceIdx == 7)
+        srcLbl = mainStereo ? "LINE / DIRECT (ST)" : "LINE / DIRECT (MONO)";
+    else if (sourceIdx == 8)
+        srcLbl = (monitorIdx == 0 ? "FRFR: GUITAR 12\"" : (monitorIdx == 1 ? "FRFR: BASS 15\"" : "FRFR: STUDIO FLAT"));
 
-    g.setColour (juce::Colour (0xff0e1218).withAlpha (0.86f * stageAlpha));
-    g.fillRoundedRectangle (srcFloorX - 72.0f, area.getY() + 28.0f, 144.0f, 15.5f, 3.5f);
-    g.setColour (juce::Colour (0xffc8d8e8).withAlpha (0.90f * stageAlpha));
-    g.drawRoundedRectangle (srcFloorX - 72.0f, area.getY() + 28.0f, 144.0f, 15.5f, 3.5f, 0.9f);
-    g.setFont (juce::Font (juce::FontOptions (8.5f).withStyle ("Bold")));
-    g.drawText (srcLbl, static_cast<int> (srcFloorX - 72), static_cast<int> (area.getY() + 28), 144, 16, juce::Justification::centred);
+    // Estela orbital ambar-naranja en el piso del estadio cuando 360° MOTION esta ON!
+    const bool motionActive = roomIsOn && processor.isMotionAnimatorActive();
+    if (motionActive)
+    {
+        const int   mShape  = std::clamp (static_cast<int> (loadP (pMotionShape)), 0, 12);
+        const float mDepthX = std::clamp (loadP (pMotionDepthX), 0.0f, 1.0f) * 0.85f;
+        const float mDepthY = std::clamp (loadP (pMotionDepthY), 0.0f, 1.0f) * 0.44f;
+        const bool  mMirror = loadP (pMotionMirror) >= 0.5f;
+
+        for (int s = 0; s < 4; ++s)
+        {
+            if (modeIdx == 0 && s == 0) continue;
+            if (loadP (pMicGain[static_cast<size_t> (s)]) <= 0.005f) continue;
+            if (loadP (pMotionMic[static_cast<size_t> (s)]) < 0.5f) continue;
+
+            const float baseX = loadP (pMicX[static_cast<size_t> (s)]);
+            const float baseY = loadP (pMicY[static_cast<size_t> (s)]);
+            const float xSign = (mMirror && s == 3) ? -1.0f : 1.0f;
+
+            juce::Path orbit;
+            constexpr int Steps = 64;
+            for (int k = 0; k <= Steps; ++k)
+            {
+                const float ph = static_cast<float> (k) / static_cast<float> (Steps);
+                float rx = 0.0f, ry = 0.0f;
+                processor.evaluateCurrentMotionShape (mShape, ph, rx, ry);
+                const float ex = std::clamp (baseX + rx * mDepthX * xSign, -1.0f, 1.0f);
+                const float ey = std::clamp (baseY + ry * mDepthY,         0.0f, 1.0f);
+                const auto pt = coordsToStagePos (ex, ey, roomIdx, area);
+                if (k == 0) orbit.startNewSubPath (pt);
+                else        orbit.lineTo (pt);
+            }
+
+            g.setColour (juce::Colour (0xffff9f43).withAlpha (0.20f));
+            g.strokePath (orbit, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (juce::Colour (0xffffbd69).withAlpha (0.62f));
+            g.strokePath (orbit, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+    }
 
     if (linkShotguns && roomIsOn)
     {
@@ -1158,7 +2406,10 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     std::array<int, 4> order { 0, 1, 2, 3 };
     std::sort (order.begin(), order.end(), [this] (int a, int b)
     {
-        return loadP (pMicY[static_cast<size_t> (a)]) < loadP (pMicY[static_cast<size_t> (b)]);
+        float ax = 0.0f, ay = 0.0f, bx = 0.0f, by = 0.0f;
+        getEffectiveMicCoords (a, ax, ay);
+        getEffectiveMicCoords (b, bx, by);
+        return ay < by;
     });
 
     static const std::array<juce::String, 4> baseNames { "STAGE CLOSE", "FOH PAIR", "SHOTGUN L", "SHOTGUN R" };
@@ -1183,16 +2434,18 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         if (gain <= 0.005f || mutedBySolo || mutedByReverb)
             continue;
 
-        const auto base   = getStandBasePos (idx, area);
-        const float sc    = getStandScale (idx);
-        const float vh    = getStandVisualHeight (idx, sc);
+        float mx = 0.0f, my = 0.0f;
+        getEffectiveMicCoords (idx, mx, my);
 
-        const float mx    = loadP (pMicX[uIdx]);
-        const float my    = loadP (pMicY[uIdx]);
+        const auto base   = coordsToStagePos (mx, my, roomIdx, area);
+        const auto geom   = getVenueGeometry (roomIdx);
+        const float sc    = juce::jmap (my, 0.0f, 1.0f, geom.minScale, geom.maxScale);
+        const float vh    = getStandVisualHeight (idx, sc);
         const float distM = AcousticEngine::computeStandDistanceMeters (roomIdx, mx, my);
         const float alpha = stageAlpha;
-        const auto col    = cols[uIdx];
-        const bool active = (idx == selectedStand || idx == hoveredStand) && roomIsOn;
+        const bool isAnim = motionActive && (loadP (pMotionMic[uIdx]) >= 0.5f);
+        const auto col    = isAnim ? juce::Colour (0xffffb566) : cols[uIdx];
+        const bool active = (idx == selectedStand || idx == hoveredStand || isAnim) && roomIsOn;
 
         const float haloRx = (active ? 24.0f : 18.0f) * sc;
         const float haloRy = (active ? 8.0f  : 5.8f)  * sc;
@@ -1239,8 +2492,8 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     {
         const int hudStand = (modeIdx == 0 && selectedStand == 0) ? 1 : selectedStand;
         const auto uHud = static_cast<size_t> (hudStand);
-        const float selX = loadP (pMicX[uHud]);
-        const float selY = loadP (pMicY[uHud]);
+        float selX = 0.0f, selY = 0.0f;
+        getEffectiveMicCoords (hudStand, selX, selY);
         const float selDist = AcousticEngine::computeStandDistanceMeters (roomIdx, selX, selY);
 
         juce::String panStr = "CENTER (0.00)";
@@ -1259,6 +2512,18 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         g.setColour (juce::Colour (0xffdce6f2));
         g.drawText ("DIST: " + juce::String (selDist, 1) + "m  |  PAN: " + panStr,
                     hud.reduced (7.0f, 3.0f).removeFromBottom (14.0f), juce::Justification::centredLeft);
+    }
+
+    // Opcion A: Etiqueta SOURCE en la esquina inferior izquierda (espejando SELECTED, techo 100% despejado!)
+    {
+        const juce::Rectangle<float> srcHud (area.getX() + 8.0f, area.getBottom() - 28.0f, 162.0f, 21.0f);
+        g.setColour (juce::Colour (0xff0e1218).withAlpha (0.88f * stageAlpha));
+        g.fillRoundedRectangle (srcHud, 4.0f);
+        g.setColour (juce::Colour (0xff5cb8ed).withAlpha (0.82f * stageAlpha));
+        g.drawRoundedRectangle (srcHud, 4.0f, 1.0f);
+        g.setColour (juce::Colour (0xffeef6ff).withAlpha (0.96f * stageAlpha));
+        g.setFont (juce::Font (juce::FontOptions (8.5f).withStyle ("Bold")));
+        g.drawText (srcLbl, srcHud.toNearestInt(), juce::Justification::centred);
     }
 
     if (showTipsOverlay)
@@ -1326,7 +2591,10 @@ void Live4MicStagePad::mouseDown (const juce::MouseEvent& e)
     beginDragGesture (selectedStand);
     setMouseCursor (juce::MouseCursor::DraggingHandCursor);
 
-    const auto currentBase = getStandBasePos (selectedStand, area);
+    const auto baseX = loadP (pMicX[static_cast<size_t> (selectedStand)]);
+    const auto baseY = loadP (pMicY[static_cast<size_t> (selectedStand)]);
+    const auto currentBase = coordsToStagePos (baseX, baseY, static_cast<int> (loadP (pRoom)), area);
+
     if (dist < 48.0f)
         dragOffset = currentBase - e.position;
     else
@@ -1395,14 +2663,23 @@ void Live4MicStagePad::updateStandFromBasePoint (int idx, juce::Point<float> tar
 // ShangriLiveStudioEditor
 //==============================================================================
 ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
-    : AudioProcessorEditor (&p), audioProcessor (p), vuMeter (p), roomPad (p)
+    : AudioProcessorEditor (&p), audioProcessor (p), vuMeter (p), roomPad (p),
+      motionPad (p), motionShapeSelector (p.apvts),
+      eqHpfKnob      (p.apvts),
+      eqLowDualKnob  (p.apvts, "LOW",  "Hz", "eqLow",  "eqLowFreq",  { "35", "60", "110", "220", "300" }),
+      eqMidDualKnob  (p.apvts, "MID",  "Hz", "eqMid",  "eqMidFreq",  { "360", "700", "1.6k", "3.2k", "4.8k" }),
+      eqHighDualKnob (p.apvts, "HIGH", "Hz", "eqHigh", "eqHighFreq", { "8k", "10k", "12k", "16k", "20k" })
 {
     setOpaque (true);
     setLookAndFeel (&metalLAF);
     setSize (1260, 790);
 
-    pMode   = audioProcessor.apvts.getRawParameterValue ("mode");
-    pSource = audioProcessor.apvts.getRawParameterValue ("source");
+    pMode       = audioProcessor.apvts.getRawParameterValue ("mode");
+    pSource     = audioProcessor.apvts.getRawParameterValue ("source");
+    pEqType     = audioProcessor.apvts.getRawParameterValue ("eqType");
+    pChamberOn  = audioProcessor.apvts.getRawParameterValue ("chamberOn");
+    pMotionOn   = audioProcessor.apvts.getRawParameterValue ("motionOn");
+    pMotionSync = audioProcessor.apvts.getRawParameterValue ("motionSync");
 
     addAndMakeVisible (vuMeter);
     addAndMakeVisible (roomPad);
@@ -1426,7 +2703,19 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
         "09. Venue - Live Bass Rig Weight",
         "10. JBL PA Wedge - Stage Re-Mic",
         "11. Pure Parallel Slap & Throw (No Stage)",
-        "12. Concert Hall - 100% Wet Reverb Bus"
+        "12. Concert Hall - 100% Wet Reverb Bus",
+        "13. 360 Butterfly Orbit - Stadium Synth",
+        "14. 360 Front-Back Sweep - Left Side",
+        "15. 360 Front-Back Sweep - Right Side",
+        "16. 360 Left-Right Arena Pan (Clean)",
+        "17. 360 Floating Acoustic Phaser",
+        "18. 360 Variable Live Haas Widener",
+        "19. 360 Lissajous Psych Drum Hall",
+        "20. NAM / Pedalboard - Line Direct Stadium",
+        "21. NAM / Modeler - FRFR White 12\" Club",
+        "22. Modern Bass Rig - FRFR 15\" Arena",
+        "23. PA Line Array + Subs - Stadium FOH",
+        "24. Close Mic NY Crush - Vocal / Snare"
     }, 1);
     const int savedPreset = static_cast<int> (audioProcessor.apvts.state.getProperty ("currentPreset", 0));
     presetBox.setSelectedItemIndex (std::clamp (savedPreset, 0, presetBox.getNumItems() - 1), juce::dontSendNotification);
@@ -1507,6 +2796,38 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     addAndMakeVisible (compScFiltBtn);
     addAndMakeVisible (parCompOnBtn);
 
+    // Pestanas panel derecho (intercambio visual limpio sin apagar audio!)
+    chambersTabBtn.onClick = [this] { setRightPanelTab (0); };
+    motionTabBtn.onClick   = [this] { setRightPanelTab (1); };
+    addAndMakeVisible (chambersTabBtn);
+    addAndMakeVisible (motionTabBtn);
+
+    // Controles 360° MOTION con acento ambar-naranja
+    motionOnBtn.getProperties().set ("amberAccent", true);
+    motionMirrorBtn.getProperties().set ("amberAccent", true);
+    motionRevBtn.getProperties().set ("amberAccent", true);
+    motionRetrigBtn.getProperties().set ("amberAccent", true);
+    motionSyncBtn.getProperties().set ("amberAccent", true);
+    for (auto* mb : { &motionMic1Btn, &motionMic2Btn, &motionMic3Btn, &motionMic4Btn })
+    {
+        mb->setClickingTogglesState (true);
+        mb->getProperties().set ("amberAccent", true);
+        addAndMakeVisible (*mb);
+    }
+    addAndMakeVisible (motionOnBtn);
+    addAndMakeVisible (motionMirrorBtn);
+    addAndMakeVisible (motionPad);
+    addAndMakeVisible (motionShapeSelector);
+    addAndMakeVisible (motionRevBtn);
+    addAndMakeVisible (motionRetrigBtn);
+    addAndMakeVisible (motionSyncBtn);
+
+    motionRateBox.addItemList ({ "16 Bars", "8 Bars", "4 Bars", "2 Bars", "1 Bar", "1/2", "1/4", "1/8" }, 1);
+    addAndMakeVisible (motionRateBox);
+
+    setupKnob (motionDepthXSlider, motionDepthXLbl, "DEPTH X", LiveKnobStyle::MotionAmber, 360);
+    setupKnob (motionDepthYSlider, motionDepthYLbl, "DEPTH Y", LiveKnobStyle::MotionAmber, 360);
+
     vuModeBtn.onClick = [this]
     {
         const bool next = ! vuMeter.isShowingGainReduction();
@@ -1529,7 +2850,7 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     setupCombo (chainBox,      { "EQ-Comp -> Stage / FX", "Comp-EQ -> Stage / FX", "Stage -> EQ-Comp -> FX", "Stage -> Comp-EQ -> FX", "Stage / FX -> Comp-EQ" }, chainLbl, "ROUTING");
     setupCombo (liveFxModeBox, { "Vocal Slap", "Arena Throw", "Slap + Throw" }, liveFxModeLbl, "FX MODE");
     setupCombo (liveFxToneBox, { "Tape / Warm", "PA Horn", "Bright Air" }, liveFxToneLbl, "FX TONE");
-    setupCombo (sourceBox,     { "Vocals", "Drums", "Ensemble", "PA / Monitors", "Guitar Cab (Mono)", "Guitar Cab (Stereo)", "Bass Amp (Low End)" }, sourceLbl, "STAGE SOURCE");
+    setupCombo (sourceBox,     { "Vocals", "Drums", "Ensemble", "PA / Monitors", "Guitar Cab (Mono)", "Guitar Cab (Stereo)", "Bass Amp (Low End)", "Line / Direct", "FRFR Cab", "PA Line Array + Subs" }, sourceLbl, "STAGE SOURCE");
     setupCombo (monitorBox,    { "Altec Main", "NS-10 Nearfield", "JBL PA Wedge" }, monitorLbl, "PA / MONITOR");
     setupCombo (roomBox,       { "Venue (Club)", "Concert Hall", "Stadium" }, roomLbl, "LIVE VENUE");
     setupCombo (wallsBox,      { "Crowd Damped", "Live / Empty" }, wallsLbl, "ACOUSTICS");
@@ -1537,24 +2858,22 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     setupCombo (chamberBox,    { "Chamber 1 (Bright)", "Chamber 3 (Classic)", "Chamber 5 (Deep)", "Chamber 8 (Dense)", "Custom WAV IR" }, chamberLbl, "ECHO CHAMBER");
     setupCombo (eqTypeBox,     { "Neve 1073 (British)", "Pultec EQP-1A (Tube)", "API 550A (Punch)", "SSL 4000E (Clean)" }, eqTypeLbl, "EQ MODEL");
     setupCombo (compBox,       { "1176LN (FET)", "LA-2A (Opto)", "Mastering (Tube)" }, compLbl, "COMP MODEL");
-    setupCombo (parRouteBox,   { "All Bus", "Stage Mics", "Chamber" }, parRouteLbl, "PAR ROUTE");
+    setupCombo (parRouteBox,   { "All Bus", "Stage Mics", "Chamber", "Close Mic" }, parRouteLbl, "PAR ROUTE");
 
-    eqLowFreqBox.addItemList  ({ "60 Hz", "110 Hz", "220 Hz" }, 1);
-    eqMidFreqBox.addItemList  ({ "350 Hz", "700 Hz", "1.6 kHz", "3.2 kHz", "4.8 kHz" }, 1);
-    eqHighFreqBox.addItemList ({ "10 kHz", "12 kHz", "16 kHz" }, 1);
-    addAndMakeVisible (eqLowFreqBox);
-    addAndMakeVisible (eqMidFreqBox);
-    addAndMakeVisible (eqHighFreqBox);
+    addAndMakeVisible (eqHpfKnob);
+    addAndMakeVisible (eqLowDualKnob);
+    addAndMakeVisible (eqMidDualKnob);
+    addAndMakeVisible (eqHighDualKnob);
 
-    setupKnob (liveFxTimeSlider, liveFxTimeLbl, "SLAP (ms)");
-    setupKnob (liveFxMixSlider,  liveFxMixLbl,  "FX BLEND");
-    setupKnob (inGainSlider,     inGainLbl,     "INPUT");
-    setupKnob (driveSlider,      driveLbl,      "DRIVE");
+    setupKnob (liveFxTimeSlider, liveFxTimeLbl, "SLAP (ms)", LiveKnobStyle::BrushedSteel, 360);
+    setupKnob (liveFxMixSlider,  liveFxMixLbl,  "FX BLEND",  LiveKnobStyle::BrushedSteel, 360);
+    setupKnob (inGainSlider,     inGainLbl,     "INPUT",     LiveKnobStyle::BrushedSteel, 360);
+    setupKnob (driveSlider,      driveLbl,      "DRIVE",     LiveKnobStyle::BrushedSteel, 360);
 
-    setupStandKnob (mic1GainSlider, mic1SelBtn, "1: CLOSE",   0);
-    setupStandKnob (mic2GainSlider, mic2SelBtn, "2: FOH",     1);
-    setupStandKnob (mic3GainSlider, mic3SelBtn, "3: SHOT L",  2);
-    setupStandKnob (mic4GainSlider, mic4SelBtn, "4: SHOT R",  3);
+    setupStandKnob (mic1GainSlider, mic1SelBtn, "1: CLOSE",  0);
+    setupStandKnob (mic2GainSlider, mic2SelBtn, "2: FOH",    1);
+    setupStandKnob (mic3GainSlider, mic3SelBtn, "3: SHOT L", 2);
+    setupStandKnob (mic4GainSlider, mic4SelBtn, "4: SHOT R", 3);
     updateSelectedStandButtonsUI (0);
 
     auto beginShotgunLink = [this] (int standIdx, int partnerIdx)
@@ -1600,22 +2919,21 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     mic3GainSlider.onValueChange = [this, syncShotgunGain] { syncShotgunGain (2, 3, mic3GainSlider, mic4GainSlider); };
     mic4GainSlider.onValueChange = [this, syncShotgunGain] { syncShotgunGain (3, 2, mic4GainSlider, mic3GainSlider); };
 
-    setupKnob (pairWidthSlider, pairWidthLbl, "FOH WIDE");
-    setupKnob (airTailSlider,   airTailLbl,   "AIR / TAIL");
-    setupKnob (chMixSlider,     chMixLbl,     "SEND");
-    setupKnob (chDecaySlider,   chDecayLbl,   "DECAY");
-    setupKnob (chPreSlider,     chPreLbl,     "PRE-DELAY");
-    setupKnob (chWidthSlider,   chWidthLbl,   "WIDTH");
+    setupKnob (pairWidthSlider,   pairWidthLbl,   "FOH WIDE",     LiveKnobStyle::BrushedSteel, 350);
+    setupKnob (stageAttackSlider, stageAttackLbl, "STAGE ATTACK", LiveKnobStyle::BrushedSteel, 350);
+    setupKnob (airTailSlider,     airTailLbl,     "AIR / TAIL",   LiveKnobStyle::BrushedSteel, 350);
 
-    setupKnob (eqHpfSlider,      eqHpfLbl,      "HPF");
-    setupKnob (eqLowSlider,      eqLowLbl,      "LOW");
-    setupKnob (eqMidSlider,      eqMidLbl,      "MID");
-    setupKnob (eqHighSlider,     eqHighLbl,     "HIGH");
+    // Zona Echo Chambers: azul-acero anodizado con peso analogo firme (360 px)
+    setupKnob (chMixSlider,      chMixLbl,      "SEND",      LiveKnobStyle::ChamberCyan, 360);
+    setupKnob (chDecaySlider,    chDecayLbl,    "DECAY",     LiveKnobStyle::ChamberCyan, 360);
+    setupKnob (chPreSlider,      chPreLbl,      "PRE-DELAY", LiveKnobStyle::ChamberCyan, 360);
+    setupKnob (chWidthSlider,    chWidthLbl,    "WIDTH",     LiveKnobStyle::ChamberCyan, 360);
 
-    setupKnob (compThreshSlider, compThreshLbl, "THRESHOLD");
-    setupKnob (compMixSlider,    compMixLbl,    "MIX");
-    setupKnob (parAmtSlider,     parAmtLbl,     "PAR BLEND");
-    setupKnob (outGainSlider,    outGainLbl,    "OUTPUT");
+    // Zona Compresor: grafito oscuro mate con peso quirurgico (400 px)
+    setupKnob (compThreshSlider, compThreshLbl, "THRESHOLD", LiveKnobStyle::CompGraphite, 400);
+    setupKnob (compMixSlider,    compMixLbl,    "MIX",       LiveKnobStyle::CompGraphite, 400);
+    setupKnob (parAmtSlider,     parAmtLbl,     "PAR BLEND", LiveKnobStyle::CompGraphite, 380);
+    setupKnob (outGainSlider,    outGainLbl,    "OUTPUT",    LiveKnobStyle::BrushedSteel, 360);
 
     auto& v = audioProcessor.apvts;
     phaseAlignAtt = std::make_unique<ButtonAtt> (v, "phaseAlign", phaseAlignBtn);
@@ -1631,6 +2949,16 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     compScLinkAtt = std::make_unique<ButtonAtt> (v, "compScLink", compScLinkBtn);
     compScFiltAtt = std::make_unique<ButtonAtt> (v, "compScFilter", compScFiltBtn);
     parCompOnAtt  = std::make_unique<ButtonAtt> (v, "parCompOn", parCompOnBtn);
+
+    motionOnAtt     = std::make_unique<ButtonAtt> (v, "motionOn", motionOnBtn);
+    motionMic1Att   = std::make_unique<ButtonAtt> (v, "motionMic1", motionMic1Btn);
+    motionMic2Att   = std::make_unique<ButtonAtt> (v, "motionMic2", motionMic2Btn);
+    motionMic3Att   = std::make_unique<ButtonAtt> (v, "motionMic3", motionMic3Btn);
+    motionMic4Att   = std::make_unique<ButtonAtt> (v, "motionMic4", motionMic4Btn);
+    motionMirrorAtt = std::make_unique<ButtonAtt> (v, "motionMirror", motionMirrorBtn);
+    motionRevAtt    = std::make_unique<ButtonAtt> (v, "motionRev", motionRevBtn);
+    motionRetrigAtt = std::make_unique<ButtonAtt> (v, "motionRetrig", motionRetrigBtn);
+    motionSyncAtt   = std::make_unique<ButtonAtt> (v, "motionSync", motionSyncBtn);
     updateHqModeButtonText();
 
     modeAtt       = std::make_unique<ComboAtt> (v, "mode", modeBox);
@@ -1644,11 +2972,9 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     chamberAtt    = std::make_unique<ComboAtt> (v, "chamberType", chamberBox);
     eqTypeAtt     = std::make_unique<ComboAtt> (v, "eqType", eqTypeBox);
     eqTubeAtt     = std::make_unique<ComboAtt> (v, "eqTubeModel", eqTubeBox);
-    eqLowFreqAtt  = std::make_unique<ComboAtt> (v, "eqLowFreq", eqLowFreqBox);
-    eqMidFreqAtt  = std::make_unique<ComboAtt> (v, "eqMidFreq", eqMidFreqBox);
-    eqHighFreqAtt = std::make_unique<ComboAtt> (v, "eqHighFreq", eqHighFreqBox);
     compAtt       = std::make_unique<ComboAtt> (v, "compType", compBox);
     parRouteAtt   = std::make_unique<ComboAtt> (v, "parCompRoute", parRouteBox);
+    motionRateAtt = std::make_unique<ComboAtt> (v, "motionRate", motionRateBox);
 
     sourceBox.onUserPopupOpened = [this]
     {
@@ -1658,17 +2984,32 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
 
     sourceBox.onChange = [this]
     {
+        const int srcIdx = sourceBox.getSelectedItemIndex();
+        updateMonitorBoxForSource (srcIdx);
+
         if (! isApplyingPreset && (sourceBox.isPopupActive() || sourcePopupWasActive))
         {
             sourcePopupWasActive = false;
             sourceGraceTicks = 0;
-            const int srcIdx = sourceBox.getSelectedItemIndex();
-            const bool isMonoSource = (srcIdx == 0 || srcIdx == 4 || srcIdx == 6);
-            if (auto* pMainSt = audioProcessor.apvts.getParameter ("mainStereo"))
+            // En Line/Direct (7) y FRFR Cab (8) el usuario elige libremente CLOSE STEREO; en PA Line Array (9) activa Stereo!
+            if (srcIdx < 7)
             {
-                pMainSt->beginChangeGesture();
-                pMainSt->setValueNotifyingHost (isMonoSource ? 0.0f : 1.0f);
-                pMainSt->endChangeGesture();
+                const bool isMonoSource = (srcIdx == 0 || srcIdx == 4 || srcIdx == 6);
+                if (auto* pMainSt = audioProcessor.apvts.getParameter ("mainStereo"))
+                {
+                    pMainSt->beginChangeGesture();
+                    pMainSt->setValueNotifyingHost (isMonoSource ? 0.0f : 1.0f);
+                    pMainSt->endChangeGesture();
+                }
+            }
+            else if (srcIdx == 9)
+            {
+                if (auto* pMainSt = audioProcessor.apvts.getParameter ("mainStereo"))
+                {
+                    pMainSt->beginChangeGesture();
+                    pMainSt->setValueNotifyingHost (1.0f);
+                    pMainSt->endChangeGesture();
+                }
             }
         }
         roomPad.repaint();
@@ -1678,30 +3019,33 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     liveFxTimeSlider.textFromValueFunction = [] (double val) { return juce::String (static_cast<int> (std::round (val))) + " ms"; };
     liveFxTimeSlider.updateText();
 
-    liveFxMixAtt  = std::make_unique<SliderAtt> (v, "liveFxMix", liveFxMixSlider);
-    inGainAtt     = std::make_unique<SliderAtt> (v, "inputGain", inGainSlider);
-    driveAtt      = std::make_unique<SliderAtt> (v, "consoleDrive", driveSlider);
-    mic1GainAtt   = std::make_unique<SliderAtt> (v, "mic1Gain", mic1GainSlider);
-    mic2GainAtt   = std::make_unique<SliderAtt> (v, "mic2Gain", mic2GainSlider);
-    mic3GainAtt   = std::make_unique<SliderAtt> (v, "mic3Gain", mic3GainSlider);
-    mic4GainAtt   = std::make_unique<SliderAtt> (v, "mic4Gain", mic4GainSlider);
-    pairWidthAtt  = std::make_unique<SliderAtt> (v, "pairSpread", pairWidthSlider);
-    airTailAtt    = std::make_unique<SliderAtt> (v, "roomAirTail", airTailSlider);
-    chMixAtt      = std::make_unique<SliderAtt> (v, "chamberMix", chMixSlider);
-    chDecayAtt    = std::make_unique<SliderAtt> (v, "chamberDecay", chDecaySlider);
-    chPreAtt      = std::make_unique<SliderAtt> (v, "chamberPreDelay", chPreSlider);
-    chWidthAtt    = std::make_unique<SliderAtt> (v, "chamberWidth", chWidthSlider);
-    eqHpfAtt      = std::make_unique<SliderAtt> (v, "eqHpf", eqHpfSlider);
-    eqLowAtt      = std::make_unique<SliderAtt> (v, "eqLow", eqLowSlider);
-    eqMidAtt      = std::make_unique<SliderAtt> (v, "eqMid", eqMidSlider);
-    eqHighAtt     = std::make_unique<SliderAtt> (v, "eqHigh", eqHighSlider);
-    compThreshAtt = std::make_unique<SliderAtt> (v, "compThresh", compThreshSlider);
-    compMixAtt    = std::make_unique<SliderAtt> (v, "compMix", compMixSlider);
-    parAmtAtt     = std::make_unique<SliderAtt> (v, "parCompAmt", parAmtSlider);
-    outGainAtt    = std::make_unique<SliderAtt> (v, "outputGain", outGainSlider);
+    liveFxMixAtt   = std::make_unique<SliderAtt> (v, "liveFxMix", liveFxMixSlider);
+    inGainAtt      = std::make_unique<SliderAtt> (v, "inputGain", inGainSlider);
+    driveAtt       = std::make_unique<SliderAtt> (v, "consoleDrive", driveSlider);
+    mic1GainAtt    = std::make_unique<SliderAtt> (v, "mic1Gain", mic1GainSlider);
+    mic2GainAtt    = std::make_unique<SliderAtt> (v, "mic2Gain", mic2GainSlider);
+    mic3GainAtt    = std::make_unique<SliderAtt> (v, "mic3Gain", mic3GainSlider);
+    mic4GainAtt    = std::make_unique<SliderAtt> (v, "mic4Gain", mic4GainSlider);
+    pairWidthAtt   = std::make_unique<SliderAtt> (v, "pairSpread", pairWidthSlider);
+    stageAttackAtt = std::make_unique<SliderAtt> (v, "roomAttack", stageAttackSlider);
+    airTailAtt     = std::make_unique<SliderAtt> (v, "roomAirTail", airTailSlider);
+    chMixAtt       = std::make_unique<SliderAtt> (v, "chamberMix", chMixSlider);
+    chDecayAtt     = std::make_unique<SliderAtt> (v, "chamberDecay", chDecaySlider);
+    chPreAtt       = std::make_unique<SliderAtt> (v, "chamberPreDelay", chPreSlider);
+    chWidthAtt     = std::make_unique<SliderAtt> (v, "chamberWidth", chWidthSlider);
+    compThreshAtt  = std::make_unique<SliderAtt> (v, "compThresh", compThreshSlider);
+    compMixAtt     = std::make_unique<SliderAtt> (v, "compMix", compMixSlider);
+    parAmtAtt      = std::make_unique<SliderAtt> (v, "parCompAmt", parAmtSlider);
+    outGainAtt     = std::make_unique<SliderAtt> (v, "outputGain", outGainSlider);
+    motionDepthXAtt = std::make_unique<SliderAtt> (v, "motionDepthX", motionDepthXSlider);
+    motionDepthYAtt = std::make_unique<SliderAtt> (v, "motionDepthY", motionDepthYSlider);
 
     updateSoloButtonsUI();
-    updateModeVisuals (pMode != nullptr ? static_cast<int> (pMode->load (std::memory_order_relaxed)) : 1);
+    updateEqFreqLabelsForModel (pEqType != nullptr ? static_cast<int> (pEqType->load (std::memory_order_relaxed)) : 0);
+    updateMonitorBoxForSource  (pSource != nullptr ? static_cast<int> (pSource->load (std::memory_order_relaxed)) : 0);
+    updateMotionRateLabels     (pMotionSync == nullptr || pMotionSync->load (std::memory_order_relaxed) >= 0.5f);
+    updateModeVisuals          (pMode != nullptr ? static_cast<int> (pMode->load (std::memory_order_relaxed)) : 1);
+    setRightPanelTab           ((pMotionOn != nullptr && pMotionOn->load (std::memory_order_relaxed) >= 0.5f) ? 1 : 0);
     startTimerHz (12);
 }
 
@@ -1745,6 +3089,21 @@ void ShangriLiveStudioEditor::timerCallback()
     if (modeIdx != lastModeIdx)
         updateModeVisuals (modeIdx);
 
+    const int eqM = pEqType != nullptr ? static_cast<int> (pEqType->load (std::memory_order_relaxed)) : 0;
+    if (eqM != lastEqModelIdx)
+        updateEqFreqLabelsForModel (eqM);
+
+    const int srcNow = pSource != nullptr ? static_cast<int> (pSource->load (std::memory_order_relaxed)) : 0;
+    if (srcNow != lastSourceForMonIdx)
+        updateMonitorBoxForSource (srcNow);
+
+    const bool syncNow = (pMotionSync == nullptr) || (pMotionSync->load (std::memory_order_relaxed) >= 0.5f);
+    if (syncNow != lastMotionSyncState)
+        updateMotionRateLabels (syncNow);
+
+    chambersTabBtn.setModuleActive (pChamberOn != nullptr && pChamberOn->load (std::memory_order_relaxed) >= 0.5f);
+    motionTabBtn.setModuleActive   (pMotionOn  != nullptr && pMotionOn->load  (std::memory_order_relaxed) >= 0.5f);
+
     const auto curIrName = audioProcessor.getLoadedIRName();
     if (curIrName != lastIrName)
     {
@@ -1757,6 +3116,73 @@ void ShangriLiveStudioEditor::updateHqModeButtonText()
 {
     lastHqBtnState = hqModeBtn.getToggleState();
     hqModeBtn.setButtonText (lastHqBtnState ? "MIXING 2x HQ" : "TRACKING 0ms");
+}
+
+void ShangriLiveStudioEditor::updateEqFreqLabelsForModel (int eqModelIdx)
+{
+    lastEqModelIdx = std::clamp (eqModelIdx, 0, 3);
+    switch (lastEqModelIdx)
+    {
+        case 0: // Neve 1073
+            eqLowDualKnob.setFreqLabels  ({ "35", "60", "110", "220", "300" });
+            eqMidDualKnob.setFreqLabels  ({ "360", "700", "1.6k", "3.2k", "4.8k" });
+            eqHighDualKnob.setFreqLabels ({ "8k", "10k", "12k", "16k", "20k" });
+            break;
+        case 1: // Pultec EQP-1A
+            eqLowDualKnob.setFreqLabels  ({ "20", "30", "60", "100", "160" });
+            eqMidDualKnob.setFreqLabels  ({ "200", "300", "500", "700", "1.5k" });
+            eqHighDualKnob.setFreqLabels ({ "3k", "5k", "8k", "12k", "16k" });
+            break;
+        case 2: // API 550A
+            eqLowDualKnob.setFreqLabels  ({ "50", "100", "200", "300", "400" });
+            eqMidDualKnob.setFreqLabels  ({ "400", "800", "1.5k", "3k", "5k" });
+            eqHighDualKnob.setFreqLabels ({ "5k", "7k", "10k", "12.5k", "15k" });
+            break;
+        default: // 3: SSL 4000E
+            eqLowDualKnob.setFreqLabels  ({ "40", "80", "140", "240", "400" });
+            eqMidDualKnob.setFreqLabels  ({ "350", "800", "1.8k", "3.5k", "6k" });
+            eqHighDualKnob.setFreqLabels ({ "6k", "9k", "12k", "15k", "18k" });
+            break;
+    }
+}
+
+void ShangriLiveStudioEditor::updateMonitorBoxForSource (int sourceIdx)
+{
+    lastSourceForMonIdx = sourceIdx;
+    const bool isFrfr = (sourceIdx == 8);
+    monitorLbl.setText (isFrfr ? "FRFR CABINET" : "PA / MONITOR", juce::dontSendNotification);
+    if (isFrfr)
+    {
+        monitorBox.changeItemText (1, "FRFR Guitar (12\")");
+        monitorBox.changeItemText (2, "FRFR Bass (15\")");
+        monitorBox.changeItemText (3, "FRFR Studio (Flat)");
+    }
+    else
+    {
+        monitorBox.changeItemText (1, "Altec Main");
+        monitorBox.changeItemText (2, "NS-10 Nearfield");
+        monitorBox.changeItemText (3, "JBL PA Wedge");
+    }
+    monitorBox.repaint();
+}
+
+void ShangriLiveStudioEditor::updateMotionRateLabels (bool syncOn)
+{
+    lastMotionSyncState = syncOn;
+    static constexpr std::array<const char*, 8> syncLbls { "16 Bars", "8 Bars", "4 Bars", "2 Bars", "1 Bar", "1/2", "1/4", "1/8" };
+    static constexpr std::array<const char*, 8> freeLbls { "0.06 Hz", "0.12 Hz", "0.24 Hz", "0.45 Hz", "0.85 Hz", "1.50 Hz", "2.60 Hz", "4.20 Hz" };
+    for (int i = 0; i < 8; ++i)
+        motionRateBox.changeItemText (i + 1, syncOn ? syncLbls[static_cast<size_t> (i)] : freeLbls[static_cast<size_t> (i)]);
+    motionRateBox.repaint();
+}
+
+void ShangriLiveStudioEditor::setRightPanelTab (int tabIdx)
+{
+    rightPanelTab = std::clamp (tabIdx, 0, 1);
+    chambersTabBtn.setSelected (rightPanelTab == 0);
+    motionTabBtn.setSelected   (rightPanelTab == 1);
+    resized();
+    repaint();
 }
 
 void ShangriLiveStudioEditor::updateModeVisuals (int modeIdx)
@@ -1828,6 +3254,8 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
 
     audioProcessor.setSoloMask (0);
     updateSoloButtonsUI();
+
+    // Clean baseline defaults
     setParam ("liveFxOn", 0.0f);
     setParam ("liveFxMode", 2.0f);
     setParam ("liveFxTone", 1.0f);
@@ -1835,6 +3263,20 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
     setParam ("liveFxMix", 0.30f);
     setParam ("roomOn", 1.0f);
     setParam ("roomDeMud", 0.0f);
+    setParam ("roomAttack", 0.0f);
+    setParam ("motionOn", 0.0f);
+    setParam ("motionShape", 7.0f);
+    setParam ("motionMic1", 0.0f);
+    setParam ("motionMic2", 1.0f);
+    setParam ("motionMic3", 1.0f);
+    setParam ("motionMic4", 1.0f);
+    setParam ("motionMirror", 1.0f);
+    setParam ("motionRev", 0.0f);
+    setParam ("motionRetrig", 1.0f);
+    setParam ("motionSync", 1.0f);
+    setParam ("motionRate", 4.0f);
+    setParam ("motionDepthX", 0.65f);
+    setParam ("motionDepthY", 0.55f);
     setParam ("mode", 1.0f);
     setParam ("chainOrder", 0.0f);
     setParam ("phaseAlign", 1.0f);
@@ -1853,127 +3295,248 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
     setParam ("parCompAmt", 0.35f);
     setParam ("parCompRoute", 1.0f);
     setParam ("eqOn", 1.0f);
+    setParam ("eqType", 0.0f);
+    setParam ("eqTubeModel", 0.0f);
+    setParam ("consoleDrive", 0.16f);
     setParam ("eqHpf", 20.0f);
-    setParam ("eqLowFreq", 1.0f);  setParam ("eqLow", 0.0f);
+    setParam ("eqLowFreq", 2.0f);  setParam ("eqLow", 0.0f);
     setParam ("eqMidFreq", 2.0f);  setParam ("eqMid", 0.0f);
-    setParam ("eqHighFreq", 1.0f); setParam ("eqHigh", 0.0f);
+    setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 0.0f);
     setParam ("compOn", 1.0f);
+    setParam ("compType", 1.0f);
+    setParam ("compThresh", -16.0f);
     setParam ("compMix", 1.0f);
     setParam ("compScLink", 1.0f);
     setParam ("compScFilter", 0.0f);
     setParam ("inputGain", 0.0f);
     setParam ("outputGain", 0.0f);
 
+    bool showMotionTab = false;
+
     switch (idx)
     {
-        case 0: // 01. Stadium Rock Vocal (Slap + Throw, 350 Hz Clean, Smooth 12k Air, Zero Sibilance)
+        case 0: // 01. Stadium Rock Vocal (Slap + Throw)
             setParam ("source", 0.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
-            setParam ("roomAirTail", 0.36f);
+            setParam ("roomAttack", 0.22f); setParam ("roomAirTail", 0.36f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 2.0f); setParam ("liveFxTone", 1.0f); setParam ("liveFxTime", 95.0f); setParam ("liveFxMix", 0.32f);
             setMics (0.0f, 0.14f, 1.0f, 0.0f, 0.50f, 0.24f, -0.68f, 0.80f, 0.18f, 0.68f, 0.80f, 0.18f);
             setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.18f);
-            setParam ("eqHpf", 95.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 1.0f); setParam ("eqHigh", 1.4f);
+            setParam ("eqHpf", 95.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.4f);
             setParam ("compType", 0.0f); setParam ("compThresh", -18.0f); setParam ("compMix", 0.85f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 1: // 02. Venue Club - Intimate Lead Vocal (LA-2A T4B + Tape Slap + 350 Hz Clean)
+        case 1: // 02. Venue Club - Intimate Lead Vocal
             setParam ("source", 0.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAirTail", 0.32f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 0.0f); setParam ("liveFxTone", 0.0f); setParam ("liveFxTime", 82.0f); setParam ("liveFxMix", 0.24f);
             setMics (0.0f, 0.12f, 1.02f, -0.20f, 0.46f, 0.20f, -0.52f, 0.74f, 0.10f, 0.52f, 0.74f, 0.10f);
             setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.15f);
-            setParam ("eqHpf", 90.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.0f); setParam ("eqHighFreq", 1.0f); setParam ("eqHigh", 1.2f);
+            setParam ("eqHpf", 90.0f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -2.0f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 1.2f);
             setParam ("compType", 1.0f); setParam ("compThresh", -17.0f); setParam ("compMix", 0.90f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 2: // 03. Concert Hall - Epic Arena Vocal (LA-2A T4B + Silky 16k 2x Air + De-Essed Throw)
+        case 2: // 03. Concert Hall - Epic Arena Vocal
             setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
-            setParam ("roomAirTail", 0.40f);
+            setParam ("roomAttack", 0.30f); setParam ("roomAirTail", 0.40f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 1.0f); setParam ("liveFxTone", 0.0f); setParam ("liveFxTime", 108.0f); setParam ("liveFxMix", 0.30f);
             setMics (0.0f, 0.16f, 0.96f, 0.0f, 0.54f, 0.30f, -0.72f, 0.82f, 0.24f, 0.72f, 0.82f, 0.24f);
             setParam ("chamberOn", 1.0f); setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.14f); setParam ("chamberPreDelay", 28.0f);
             setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.14f);
-            setParam ("eqHpf", 85.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.5f);
+            setParam ("eqHpf", 85.0f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 4.0f); setParam ("eqHigh", 1.5f);
             setParam ("compType", 1.0f); setParam ("compThresh", -18.0f); setParam ("compMix", 0.90f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 3: // 04. Venue - Live Drum Kit Punch (3D Per-Stand Depth + 350 Hz Box Clean + Par Crush)
+        case 3: // 04. Venue - Live Drum Kit Punch
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
-            setParam ("pairSpread", 1.12f); setParam ("roomAirTail", 0.36f);
+            setParam ("pairSpread", 1.12f); setParam ("roomAttack", 0.26f); setParam ("roomAirTail", 0.36f);
             setMics (0.0f, 0.18f, 0.95f, 0.0f, 0.52f, 0.44f, -0.70f, 0.80f, 0.34f, 0.70f, 0.80f, 0.34f);
             setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.28f);
-            setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.2f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 0.0f); setParam ("eqHigh", 1.2f);
+            setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.2f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.2f);
             setParam ("compType", 0.0f); setParam ("compThresh", -20.0f); setParam ("compMix", 0.85f); setParam ("compScFilter", 1.0f);
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.40f);
             break;
 
-        case 4: // 05. Stadium - Massive Arena Drums (65m 3D Depth + 350 Hz Clean + Stage Par Crush)
+        case 4: // 05. Stadium - Massive Arena Drums
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
-            setParam ("pairSpread", 1.22f); setParam ("roomAirTail", 0.54f);
+            setParam ("pairSpread", 1.22f); setParam ("roomAttack", 0.42f); setParam ("roomAirTail", 0.54f);
             setMics (0.0f, 0.18f, 0.92f, 0.0f, 0.56f, 0.46f, -0.82f, 0.88f, 0.46f, 0.82f, 0.88f, 0.46f);
             setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.26f);
-            setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.2f); setParam ("eqHighFreq", 0.0f); setParam ("eqHigh", 1.2f);
+            setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.2f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.2f);
             setParam ("compType", 0.0f); setParam ("compThresh", -21.0f); setParam ("compScFilter", 1.0f);
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.46f);
             break;
 
-        case 5: // 06. Concert Hall - Live Full Band (Neve 1073 + 16 kHz 2x Air + Mastering Tube)
+        case 5: // 06. Concert Hall - Live Full Band
             setParam ("chainOrder", 4.0f); setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("pairSpread", 1.12f); setParam ("roomAirTail", 0.48f);
             setMics (0.0f, 0.24f, 0.94f, 0.0f, 0.56f, 0.40f, -0.68f, 0.82f, 0.30f, 0.68f, 0.82f, 0.30f);
             setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.16f);
-            setParam ("eqHpf", 38.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.2f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.4f);
+            setParam ("eqHpf", 38.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.2f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 1.4f);
             setParam ("compType", 2.0f); setParam ("compThresh", -14.5f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 6: // 07. Venue - Rock Guitar Cab Live (Neve 1.6 kHz Bite + Tape Slap + De-Mud)
+        case 6: // 07. Venue - Rock Guitar Cab Live
             setParam ("chainOrder", 2.0f); setParam ("source", 4.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAirTail", 0.32f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 0.0f); setParam ("liveFxTone", 0.0f); setParam ("liveFxTime", 78.0f); setParam ("liveFxMix", 0.18f);
             setMics (0.06f, 0.14f, 1.02f, -0.32f, 0.48f, 0.28f, -0.58f, 0.74f, 0.16f, 0.58f, 0.74f, 0.16f);
             setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.34f);
-            setParam ("eqHpf", 80.0f); setParam ("eqMidFreq", 2.0f); setParam ("eqMid", 1.6f); setParam ("eqHighFreq", 0.0f); setParam ("eqHigh", 0.8f);
+            setParam ("eqHpf", 80.0f); setParam ("eqMidFreq", 2.0f); setParam ("eqMid", 1.6f); setParam ("eqHighFreq", 1.0f); setParam ("eqHigh", 0.8f);
             setParam ("compType", 0.0f); setParam ("compThresh", -17.5f); setParam ("compMix", 0.80f);
             break;
 
-        case 7: // 08. Stadium - Wide Stereo Guitar Wall (350 Hz Clean + LA-2A T4B + Arena Throw)
+        case 7: // 08. Stadium - Wide Stereo Guitar Wall
             setParam ("chainOrder", 2.0f); setParam ("source", 5.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("pairSpread", 1.24f); setParam ("roomAirTail", 0.46f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 1.0f); setParam ("liveFxTone", 2.0f); setParam ("liveFxTime", 112.0f); setParam ("liveFxMix", 0.26f);
             setMics (0.0f, 0.20f, 0.94f, 0.0f, 0.54f, 0.38f, -0.80f, 0.84f, 0.36f, 0.80f, 0.84f, 0.36f);
             setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.24f);
-            setParam ("eqHpf", 80.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 1.0f); setParam ("eqHigh", 1.2f);
+            setParam ("eqHpf", 80.0f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 1.2f);
             setParam ("compType", 1.0f); setParam ("compThresh", -16.5f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 8: // 09. Venue - Live Bass Rig Weight (Pultec 60 Hz + 350 Hz Clean + LA-2A T4B)
+        case 8: // 09. Venue - Live Bass Rig Weight
             setParam ("chainOrder", 2.0f); setParam ("source", 6.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f); setParam ("roomAirTail", 0.20f);
             setMics (0.0f, 0.14f, 1.04f, -0.24f, 0.46f, 0.18f, -0.48f, 0.72f, 0.0f, 0.48f, 0.72f, 0.0f);
             setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.30f);
-            setParam ("eqHpf", 32.0f); setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.4f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f);
+            setParam ("eqHpf", 32.0f); setParam ("eqLowFreq", 2.0f); setParam ("eqLow", 2.4f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -1.8f);
             setParam ("compType", 1.0f); setParam ("compThresh", -18.5f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 9: // 10. JBL PA Wedge - Stage Re-Mic (SSL Clean + 350 Hz Control)
+        case 9: // 10. JBL PA Wedge - Stage Re-Mic
             setParam ("chainOrder", 2.0f); setParam ("source", 3.0f); setParam ("monitorType", 2.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("roomAirTail", 0.34f);
             setMics (0.0f, 0.20f, 0.96f, 0.0f, 0.52f, 0.36f, -0.64f, 0.78f, 0.26f, 0.64f, 0.78f, 0.26f);
             setParam ("eqType", 3.0f); setParam ("eqTubeModel", 3.0f); setParam ("consoleDrive", 0.16f);
-            setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.5f); setParam ("eqHighFreq", 1.0f); setParam ("eqHigh", 0.8f);
+            setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.5f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 0.8f);
             setParam ("compType", 0.0f); setParam ("compThresh", -16.0f); setParam ("compMix", 0.75f);
             break;
 
-        case 10: // 11. Pure Parallel Slap & Throw (No Stage + De-Essed Delays + LA-2A T4B)
+        case 10: // 11. Pure Parallel Slap & Throw (No Stage)
             setParam ("roomOn", 0.0f); setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 2.0f); setParam ("liveFxTone", 1.0f); setParam ("liveFxTime", 96.0f); setParam ("liveFxMix", 0.38f);
             setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.14f);
             setParam ("eqHpf", 85.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.6f);
             setParam ("compType", 1.0f); setParam ("compThresh", -16.5f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 11: // 12. Concert Hall - 100% Wet Reverb Bus (Clean Aux Return)
+        case 11: // 12. Concert Hall - 100% Wet Reverb Bus
             setParam ("mode", 0.0f); setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.54f);
             setMics (0.0f, 0.18f, 0.0f, 0.0f, 0.52f, 0.60f, -0.78f, 0.84f, 0.60f, 0.78f, 0.84f, 0.60f);
             setParam ("eqOn", 1.0f); setParam ("eqHpf", 145.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.5f); setParam ("compOn", 0.0f);
+            break;
+
+        // =====================================================================
+        // NUEVOS PRESETS v2.3.0: 360° MOTION ANIMATOR, NAM/FRFR, PA LINE ARRAY
+        // =====================================================================
+        case 12: // 13. 360 Butterfly Orbit - Stadium Synth
+            showMotionTab = true;
+            setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
+            setParam ("roomAttack", 0.28f); setParam ("roomAirTail", 0.58f);
+            setMics (0.0f, 0.42f, 0.90f, 0.0f, 0.58f, 0.46f, -0.58f, 0.76f, 0.34f, 0.58f, 0.76f, 0.34f);
+            setParam ("motionOn", 1.0f); setParam ("motionShape", 7.0f); // Infinity / Butterfly
+            setParam ("motionMic1", 1.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 1.0f); setParam ("motionMic4", 1.0f);
+            setParam ("motionMirror", 1.0f); setParam ("motionRate", 2.0f); setParam ("motionDepthX", 0.85f); setParam ("motionDepthY", 0.70f);
+            setParam ("eqType", 1.0f); setParam ("eqHighFreq", 4.0f); setParam ("eqHigh", 1.8f);
+            setParam ("compType", 2.0f); setParam ("compThresh", -14.0f); setParam ("compMix", 0.65f);
+            break;
+
+        case 13: // 14. 360 Front-Back Sweep - Left Side
+            showMotionTab = true;
+            setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 0.0f);
+            setMics (-0.78f, 0.45f, 0.96f, 0.0f, 0.56f, 0.32f, -0.68f, 0.78f, 0.18f, 0.68f, 0.78f, 0.18f);
+            setParam ("motionOn", 1.0f); setParam ("motionShape", 3.0f); // Line F <-> B
+            setParam ("motionMic1", 1.0f); setParam ("motionMic2", 0.0f); setParam ("motionMic3", 0.0f); setParam ("motionMic4", 0.0f);
+            setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.92f);
+            break;
+
+        case 14: // 15. 360 Front-Back Sweep - Right Side
+            showMotionTab = true;
+            setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 0.0f);
+            setMics (0.78f, 0.45f, 0.96f, 0.0f, 0.56f, 0.32f, -0.68f, 0.78f, 0.18f, 0.68f, 0.78f, 0.18f);
+            setParam ("motionOn", 1.0f); setParam ("motionShape", 3.0f); // Line F <-> B
+            setParam ("motionMic1", 1.0f); setParam ("motionMic2", 0.0f); setParam ("motionMic3", 0.0f); setParam ("motionMic4", 0.0f);
+            setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.92f);
+            break;
+
+        case 15: // 16. 360 Left-Right Arena Pan (Clean)
+            showMotionTab = true;
+            setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("phaseAlign", 1.0f);
+            setMics (0.0f, 0.26f, 0.95f, 0.0f, 0.56f, 0.38f, -0.72f, 0.80f, 0.26f, 0.72f, 0.80f, 0.26f);
+            setParam ("motionOn", 1.0f); setParam ("motionShape", 4.0f); // Line L <-> R
+            setParam ("motionMic1", 1.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 0.0f); setParam ("motionMic4", 0.0f);
+            setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.94f); setParam ("motionDepthY", 0.0f);
+            break;
+
+        case 16: // 17. 360 Floating Acoustic Phaser (FREE DELAY, Mic 2 close sweeping F<->B)
+            showMotionTab = true;
+            setParam ("source", 7.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("phaseAlign", 0.0f); setParam ("phaseInvert", 1.0f);
+            setMics (0.0f, 0.10f, 0.90f, 0.06f, 0.18f, 0.72f, -0.50f, 0.58f, 0.0f, 0.50f, 0.58f, 0.0f);
+            setParam ("motionOn", 1.0f); setParam ("motionShape", 3.0f); // F <-> B close comb sweep
+            setParam ("motionMic1", 0.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 0.0f); setParam ("motionMic4", 0.0f);
+            setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.15f); setParam ("motionDepthY", 0.22f);
+            break;
+
+        case 17: // 18. 360 Variable Live Haas Widener (Mic 1 fixed L, Mic 4 sweeping F<->B on R!)
+            showMotionTab = true;
+            setParam ("source", 4.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f); setParam ("phaseAlign", 0.0f); setParam ("roomDeMud", 1.0f);
+            setMics (-0.86f, 0.10f, 0.96f, 0.0f, 0.45f, 0.0f, -0.78f, 0.50f, 0.0f, 0.86f, 0.44f, 0.88f);
+            setParam ("motionOn", 1.0f); setParam ("motionShape", 3.0f);
+            setParam ("motionMic1", 0.0f); setParam ("motionMic2", 0.0f); setParam ("motionMic3", 0.0f); setParam ("motionMic4", 1.0f);
+            setParam ("motionMirror", 0.0f); setParam ("motionRate", 2.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.56f);
+            break;
+
+        case 18: // 19. 360 Lissajous Psych Drum Hall (Mics 2-4 orbiting, Close Mic anchored!)
+            showMotionTab = true;
+            setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
+            setParam ("roomAttack", 0.45f); setParam ("pairSpread", 1.25f); setParam ("roomAirTail", 0.55f);
+            setMics (0.0f, 0.16f, 0.96f, 0.0f, 0.54f, 0.54f, -0.62f, 0.78f, 0.44f, 0.62f, 0.78f, 0.44f);
+            setParam ("motionOn", 1.0f); setParam ("motionShape", 8.0f); // Lissajous 3:2
+            setParam ("motionMic1", 0.0f); setParam ("motionMic2", 1.0f); setParam ("motionMic3", 1.0f); setParam ("motionMic4", 1.0f);
+            setParam ("motionMirror", 1.0f); setParam ("motionRate", 3.0f); setParam ("motionDepthX", 0.72f); setParam ("motionDepthY", 0.55f);
+            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.42f);
+            break;
+
+        case 19: // 20. NAM / Pedalboard - Line Direct Stadium (Full 20Hz-20kHz, zero double-cab)
+            setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 1.0f);
+            setParam ("roomAttack", 0.30f); setParam ("pairSpread", 1.20f); setParam ("roomAirTail", 0.46f);
+            setMics (0.0f, 0.16f, 1.00f, 0.0f, 0.50f, 0.34f, -0.74f, 0.80f, 0.24f, 0.74f, 0.80f, 0.24f);
+            setParam ("eqType", 0.0f); setParam ("consoleDrive", 0.16f); setParam ("eqHpf", 75.0f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -16.0f); setParam ("compMix", 0.65f);
+            break;
+
+        case 20: // 21. NAM / Modeler - FRFR White 12" Club
+            setParam ("chainOrder", 2.0f); setParam ("source", 8.0f); setParam ("monitorType", 0.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f);
+            setParam ("mainStereo", 0.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.34f);
+            setMics (0.08f, 0.14f, 1.02f, -0.26f, 0.48f, 0.30f, -0.58f, 0.76f, 0.16f, 0.58f, 0.76f, 0.16f);
+            setParam ("eqType", 0.0f); setParam ("consoleDrive", 0.24f); setParam ("eqHpf", 75.0f); setParam ("eqMidFreq", 2.0f); setParam ("eqMid", 1.2f);
+            setParam ("compType", 0.0f); setParam ("compThresh", -17.0f); setParam ("compMix", 0.75f);
+            break;
+
+        case 21: // 22. Modern Bass Rig - FRFR 15" Arena
+            setParam ("chainOrder", 2.0f); setParam ("source", 8.0f); setParam ("monitorType", 1.0f); setParam ("room", 2.0f); setParam ("walls", 0.0f);
+            setParam ("mainStereo", 0.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.26f);
+            setMics (0.0f, 0.14f, 1.04f, 0.0f, 0.48f, 0.24f, -0.60f, 0.74f, 0.12f, 0.60f, 0.74f, 0.12f);
+            setParam ("eqType", 2.0f); setParam ("eqTubeModel", 2.0f); setParam ("consoleDrive", 0.30f);
+            setParam ("eqHpf", 30.0f); setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.0f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", 1.6f);
+            setParam ("compType", 0.0f); setParam ("compThresh", -19.0f); setParam ("compScFilter", 1.0f);
+            break;
+
+        case 22: // 23. PA Line Array + Subs - Stadium FOH
+            setParam ("chainOrder", 2.0f); setParam ("source", 9.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
+            setParam ("roomAttack", 0.24f); setParam ("pairSpread", 1.18f); setParam ("roomAirTail", 0.44f);
+            setMics (0.0f, 0.24f, 0.94f, 0.0f, 0.56f, 0.38f, -0.74f, 0.84f, 0.30f, 0.74f, 0.84f, 0.30f);
+            setParam ("eqType", 3.0f); setParam ("eqTubeModel", 3.0f); setParam ("consoleDrive", 0.14f);
+            setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.2f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.0f);
+            setParam ("compType", 2.0f); setParam ("compThresh", -15.0f); setParam ("compScFilter", 1.0f);
+            break;
+
+        case 23: // 24. Close Mic NY Crush - Vocal / Snare (PAR ROUTE = Close Mic!)
+            setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
+            setParam ("roomAttack", 0.42f); setParam ("roomAirTail", 0.46f);
+            setMics (0.0f, 0.12f, 1.02f, 0.0f, 0.52f, 0.32f, -0.70f, 0.80f, 0.24f, 0.70f, 0.80f, 0.24f);
+            setParam ("eqType", 0.0f); setParam ("consoleDrive", 0.24f); setParam ("eqHpf", 90.0f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.6f);
+            setParam ("compType", 1.0f); setParam ("compThresh", -17.0f); setParam ("compScFilter", 1.0f);
+            setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 3.0f); setParam ("parCompAmt", 0.36f);
             break;
 
         default: break;
@@ -1981,6 +3544,11 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
 
     const int finalSrc = pSource != nullptr ? static_cast<int> (pSource->load (std::memory_order_relaxed)) : 0;
     sourceBox.setSelectedItemIndex (finalSrc, juce::dontSendNotification);
+    const int finalEq = pEqType != nullptr ? static_cast<int> (pEqType->load (std::memory_order_relaxed)) : 0;
+    updateEqFreqLabelsForModel (finalEq);
+    updateMonitorBoxForSource  (finalSrc);
+    if (showMotionTab)
+        setRightPanelTab (1);
 }
 
 void ShangriLiveStudioEditor::openIRFileChooser()
@@ -2001,19 +3569,27 @@ void ShangriLiveStudioEditor::openIRFileChooser()
     });
 }
 
-void ShangriLiveStudioEditor::setupKnob (juce::Slider& slider, juce::Label& label, const juce::String& text)
+void ShangriLiveStudioEditor::setupKnob (juce::Slider& slider, juce::Label& label, const juce::String& text,
+                                         LiveKnobStyle style, int dragSensitivityPx)
 {
     slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 54, 14);
     slider.setNumDecimalPlacesToDisplay (2);
+    slider.setMouseDragSensitivity (std::max (160, dragSensitivityPx));
+    slider.setVelocityBasedMode (false);
+    slider.getProperties().set ("knobStyle", static_cast<int> (style));
     slider.setColour (juce::Slider::textBoxTextColourId, juce::Colour (0xffd2deeb));
     slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     addAndMakeVisible (slider);
 
     label.setText (text, juce::dontSendNotification);
     label.setJustificationType (juce::Justification::centred);
-    label.setColour (juce::Label::textColourId, juce::Colour (0xff8fd4ff));
-    label.setFont (juce::Font (juce::FontOptions (9.0f).withStyle ("Bold")));
+    const juce::Colour lblCol = (style == LiveKnobStyle::MotionAmber)  ? juce::Colour (0xfff5b066)
+                              : (style == LiveKnobStyle::CompGraphite) ? juce::Colour (0xffcdd8e3)
+                              : (style == LiveKnobStyle::ChamberCyan)  ? juce::Colour (0xff8ce0ff)
+                                                                       : juce::Colour (0xff8fd4ff);
+    label.setColour (juce::Label::textColourId, lblCol);
+    label.setFont (juce::Font (juce::FontOptions (8.8f).withStyle ("Bold")));
     addAndMakeVisible (label);
 }
 
@@ -2022,6 +3598,8 @@ void ShangriLiveStudioEditor::setupStandKnob (juce::Slider& slider, juce::TextBu
     slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 54, 14);
     slider.setNumDecimalPlacesToDisplay (2);
+    slider.setMouseDragSensitivity (350);
+    slider.setVelocityBasedMode (false);
     slider.setColour (juce::Slider::textBoxTextColourId, juce::Colour (0xffd2deeb));
     slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     slider.onDragStart = [this, standIdx] { roomPad.setSelectedStand (standIdx); };
@@ -2069,17 +3647,18 @@ void ShangriLiveStudioEditor::resized()
     tipsBtn.setBounds       (1038, 73, 74,  22);
     expandStageBtn.setBounds(1120, 73, 110, 22);
 
-    const bool showRacks = ! stageExpanded;
+    const bool showRacks    = ! stageExpanded;
+    const bool showChambers = showRacks && (rightPanelTab == 0);
+    const bool showMotion   = showRacks && (rightPanelTab == 1);
+
     for (auto* c : std::initializer_list<juce::Component*> {
         &liveFxBtn, &liveFxModeLbl, &liveFxModeBox, &liveFxToneLbl, &liveFxToneBox,
         &liveFxTimeLbl, &liveFxTimeSlider, &liveFxMixLbl, &liveFxMixSlider,
         &sourceLbl, &sourceBox, &monitorLbl, &monitorBox, &roomLbl, &roomBox, &wallsLbl, &wallsBox,
         &eqTubeLbl, &eqTubeBox, &inGainLbl, &inGainSlider, &driveLbl, &driveSlider,
-        &chamberOnBtn, &chamberLbl, &chamberBox, &loadIRBtn, &irNameLbl,
-        &chMixLbl, &chMixSlider, &chDecayLbl, &chDecaySlider, &chPreLbl, &chPreSlider, &chWidthLbl, &chWidthSlider,
+        &chambersTabBtn, &motionTabBtn,
         &eqOnBtn, &eqTypeLbl, &eqTypeBox,
-        &eqHpfLbl, &eqHpfSlider, &eqLowLbl, &eqLowSlider, &eqLowFreqBox,
-        &eqMidLbl, &eqMidSlider, &eqMidFreqBox, &eqHighLbl, &eqHighSlider, &eqHighFreqBox,
+        &eqHpfKnob, &eqLowDualKnob, &eqMidDualKnob, &eqHighDualKnob,
         &compOnBtn, &compLbl, &compBox, &compScLinkBtn, &compScFiltBtn,
         &compThreshLbl, &compThreshSlider, &compMixLbl, &compMixSlider,
         &parCompOnBtn, &parAmtLbl, &parAmtSlider, &parRouteLbl, &parRouteBox,
@@ -2087,6 +3666,24 @@ void ShangriLiveStudioEditor::resized()
     })
     {
         c->setVisible (showRacks);
+    }
+
+    for (auto* c : std::initializer_list<juce::Component*> {
+        &chamberOnBtn, &chamberLbl, &chamberBox, &loadIRBtn, &irNameLbl,
+        &chMixLbl, &chMixSlider, &chDecayLbl, &chDecaySlider, &chPreLbl, &chPreSlider, &chWidthLbl, &chWidthSlider
+    })
+    {
+        c->setVisible (showChambers);
+    }
+
+    for (auto* c : std::initializer_list<juce::Component*> {
+        &motionOnBtn, &motionMic1Btn, &motionMic2Btn, &motionMic3Btn, &motionMic4Btn, &motionMirrorBtn,
+        &motionPad, &motionShapeSelector,
+        &motionRevBtn, &motionRetrigBtn, &motionSyncBtn, &motionRateBox,
+        &motionDepthXLbl, &motionDepthXSlider, &motionDepthYLbl, &motionDepthYSlider
+    })
+    {
+        c->setVisible (showMotion);
     }
 
     if (stageExpanded)
@@ -2097,12 +3694,13 @@ void ShangriLiveStudioEditor::resized()
         roomPad.setBounds       (36,   138, 1188, 534);
 
         const int yBtn = 678, yKnb = 698;
-        mic1SelBtn.setBounds (130, yBtn, 76, 17); mic1GainSlider.setBounds (134, yKnb, 68, 68); solo1Btn.setBounds (204, yKnb + 18, 22, 22);
-        mic2SelBtn.setBounds (310, yBtn, 76, 17); mic2GainSlider.setBounds (314, yKnb, 68, 68); solo2Btn.setBounds (384, yKnb + 18, 22, 22);
-        mic3SelBtn.setBounds (490, yBtn, 76, 17); mic3GainSlider.setBounds (494, yKnb, 68, 68); solo3Btn.setBounds (564, yKnb + 18, 22, 22);
-        mic4SelBtn.setBounds (670, yBtn, 76, 17); mic4GainSlider.setBounds (674, yKnb, 68, 68); solo4Btn.setBounds (744, yKnb + 18, 22, 22);
-        pairWidthLbl.setBounds (840,  yBtn + 2, 96, 13); pairWidthSlider.setBounds (854,  yKnb, 68, 68);
-        airTailLbl.setBounds   (1010, yBtn + 2, 96, 13); airTailSlider.setBounds   (1024, yKnb, 68, 68);
+        mic1SelBtn.setBounds     (72,   yBtn, 76, 17); mic1GainSlider.setBounds    (76,   yKnb, 68, 68); solo1Btn.setBounds (146, yKnb + 18, 22, 22);
+        mic2SelBtn.setBounds     (228,  yBtn, 76, 17); mic2GainSlider.setBounds    (232,  yKnb, 68, 68); solo2Btn.setBounds (302, yKnb + 18, 22, 22);
+        mic3SelBtn.setBounds     (384,  yBtn, 76, 17); mic3GainSlider.setBounds    (388,  yKnb, 68, 68); solo3Btn.setBounds (458, yKnb + 18, 22, 22);
+        mic4SelBtn.setBounds     (540,  yBtn, 76, 17); mic4GainSlider.setBounds    (544,  yKnb, 68, 68); solo4Btn.setBounds (614, yKnb + 18, 22, 22);
+        pairWidthLbl.setBounds   (696,  yBtn + 2, 92, 13); pairWidthSlider.setBounds   (708,  yKnb, 68, 68);
+        stageAttackLbl.setBounds (848,  yBtn + 2, 98, 13); stageAttackSlider.setBounds (864,  yKnb, 68, 68);
+        airTailLbl.setBounds     (1012, yBtn + 2, 92, 13); airTailSlider.setBounds     (1024, yKnb, 68, 68);
         return;
     }
 
@@ -2121,34 +3719,56 @@ void ShangriLiveStudioEditor::resized()
     inGainLbl.setBounds   (46,  444, 92,  12); inGainSlider.setBounds (56,  458, 70, 82);
     driveLbl.setBounds    (166, 444, 92,  12); driveSlider.setBounds  (176, 458, 70, 82);
 
+    // LIVE VENUE 3D STAGE (7 perillas limpias abajo con STAGE ATTACK)
     roomDeMudBtn.setBounds  (640, 113, 80,  20);
     mainStereoBtn.setBounds (728, 113, 114, 20);
     roomOnBtn.setBounds     (850, 113, 86,  20);
     roomPad.setBounds       (304, 136, 632, 326);
 
-    mic1SelBtn.setBounds (308, 467, 72, 16); mic1GainSlider.setBounds (310, 484, 68, 66); solo1Btn.setBounds (379, 501, 20, 20);
-    mic2SelBtn.setBounds (414, 467, 72, 16); mic2GainSlider.setBounds (416, 484, 68, 66); solo2Btn.setBounds (485, 501, 20, 20);
-    mic3SelBtn.setBounds (520, 467, 72, 16); mic3GainSlider.setBounds (522, 484, 68, 66); solo3Btn.setBounds (591, 501, 20, 20);
-    mic4SelBtn.setBounds (626, 467, 72, 16); mic4GainSlider.setBounds (628, 484, 68, 66); solo4Btn.setBounds (697, 501, 20, 20);
-    pairWidthLbl.setBounds (728, 469, 98, 13); pairWidthSlider.setBounds (742, 484, 68, 66);
-    airTailLbl.setBounds   (834, 469, 98, 13); airTailSlider.setBounds   (848, 484, 68, 66);
+    mic1SelBtn.setBounds     (306, 467, 68, 16); mic1GainSlider.setBounds    (308, 485, 60, 65); solo1Btn.setBounds (370, 501, 18, 18);
+    mic2SelBtn.setBounds     (398, 467, 72, 16); mic2GainSlider.setBounds    (402, 485, 60, 65); solo2Btn.setBounds (464, 501, 18, 18);
+    mic3SelBtn.setBounds     (494, 467, 68, 16); mic3GainSlider.setBounds    (496, 485, 60, 65); solo3Btn.setBounds (558, 501, 18, 18);
+    mic4SelBtn.setBounds     (588, 467, 68, 16); mic4GainSlider.setBounds    (590, 485, 60, 65); solo4Btn.setBounds (652, 501, 18, 18);
+    pairWidthLbl.setBounds   (680, 469, 78, 13); pairWidthSlider.setBounds   (689, 485, 60, 65);
+    stageAttackLbl.setBounds (762, 469, 92, 13); stageAttackSlider.setBounds (778, 485, 60, 65);
+    airTailLbl.setBounds     (858, 469, 76, 13); airTailSlider.setBounds     (866, 485, 60, 65);
 
-    chamberOnBtn.setBounds (1154, 113, 70, 20);
-    chamberLbl.setBounds   (972, 140, 160, 13); chamberBox.setBounds (972, 154, 252, 24);
-    loadIRBtn.setBounds    (972, 186, 114, 24); irNameLbl.setBounds  (1092, 186, 132, 24);
+    // PANEL DERECHO CON PESTANAS [ ECHO CHAMBERS ] | [ 360 MOTION ]
+    chambersTabBtn.setBounds (974,  112, 124, 22);
+    motionTabBtn.setBounds   (1102, 112, 120, 22);
 
-    chMixLbl.setBounds   (990,  238, 96, 13); chMixSlider.setBounds   (998,  253, 80, 88);
-    chDecayLbl.setBounds (1110, 238, 96, 13); chDecaySlider.setBounds (1118, 253, 80, 88);
-    chPreLbl.setBounds   (990,  384, 96, 13); chPreSlider.setBounds   (998,  399, 80, 88);
-    chWidthLbl.setBounds (1110, 384, 96, 13); chWidthSlider.setBounds (1118, 399, 80, 88);
+    // Pestana 0: ECHO CHAMBERS & IR
+    chamberOnBtn.setBounds (1154, 141, 72,  20);
+    chamberLbl.setBounds   (972,  144, 160, 13); chamberBox.setBounds (972, 164, 252, 24);
+    loadIRBtn.setBounds    (972,  196, 114, 24); irNameLbl.setBounds  (1092, 196, 132, 24);
+    chMixLbl.setBounds     (990,  244, 96,  13); chMixSlider.setBounds   (998,  259, 80, 86);
+    chDecayLbl.setBounds   (1110, 244, 96,  13); chDecaySlider.setBounds (1118, 259, 80, 86);
+    chPreLbl.setBounds     (990,  384, 96,  13); chPreSlider.setBounds   (998,  399, 80, 86);
+    chWidthLbl.setBounds   (1110, 384, 96,  13); chWidthSlider.setBounds (1118, 399, 80, 86);
 
-    eqOnBtn.setBounds       (516, 573, 72, 21);
-    eqTypeLbl.setBounds     (38,  596, 80, 12); eqTypeBox.setBounds (124, 594, 210, 21);
+    // Pestana 1: 360° MOTION ANIMATOR (Massive X inspired)
+    motionOnBtn.setBounds         (968,  140, 48,  21);
+    motionMic1Btn.setBounds       (1021, 140, 32,  21);
+    motionMic2Btn.setBounds       (1056, 140, 32,  21);
+    motionMic3Btn.setBounds       (1091, 140, 32,  21);
+    motionMic4Btn.setBounds       (1126, 140, 32,  21);
+    motionMirrorBtn.setBounds     (1163, 140, 65,  21);
+    motionPad.setBounds           (968,  166, 260, 144);
+    motionShapeSelector.setBounds (968,  315, 260, 98);
+    motionRevBtn.setBounds        (968,  419, 52,  21);
+    motionRetrigBtn.setBounds     (1024, 419, 64,  21);
+    motionSyncBtn.setBounds       (1092, 419, 56,  21);
+    motionRateBox.setBounds       (1152, 419, 76,  21);
+    motionDepthXLbl.setBounds     (986,  447, 102, 13); motionDepthXSlider.setBounds (998,  461, 78, 86);
+    motionDepthYLbl.setBounds     (1108, 447, 102, 13); motionDepthYSlider.setBounds (1120, 461, 78, 86);
 
-    eqHpfLbl.setBounds  (48,  628, 86, 13); eqHpfSlider.setBounds  (54,  642, 74, 82);
-    eqLowLbl.setBounds  (184, 628, 86, 13); eqLowSlider.setBounds  (190, 642, 74, 82); eqLowFreqBox.setBounds  (187, 738, 80, 20);
-    eqMidLbl.setBounds  (320, 628, 86, 13); eqMidSlider.setBounds  (326, 642, 74, 82); eqMidFreqBox.setBounds  (323, 738, 80, 20);
-    eqHighLbl.setBounds (456, 628, 86, 13); eqHighSlider.setBounds (462, 642, 74, 82); eqHighFreqBox.setBounds (459, 738, 80, 20);
+    // FOH CONSOLE EQ (Hardware HPF + 3 Perillas Concentricas Dobles de 5 frecuencias — 0 Menus!)
+    eqOnBtn.setBounds        (516, 573, 72,  21);
+    eqTypeLbl.setBounds      (38,  596, 80,  12); eqTypeBox.setBounds (124, 594, 210, 21);
+    eqHpfKnob.setBounds      (36,  620, 134, 148);
+    eqLowDualKnob.setBounds  (174, 620, 134, 148);
+    eqMidDualKnob.setBounds  (312, 620, 134, 148);
+    eqHighDualKnob.setBounds (450, 620, 134, 148);
 
     compOnBtn.setBounds     (998, 573, 78, 21);
     compLbl.setBounds       (626, 595, 140, 12); compBox.setBounds       (626, 608, 152, 21);
