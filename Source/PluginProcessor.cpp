@@ -23,7 +23,22 @@ ShangriLiveStudioProcessor::ShangriLiveStudioProcessor()
     pRoomDeMud       = apvts.getRawParameterValue ("roomDeMud");
     pMainStereo      = apvts.getRawParameterValue ("mainStereo");
     pPairSpread      = apvts.getRawParameterValue ("pairSpread");
+    pRoomAttack      = apvts.getRawParameterValue ("roomAttack");
     pRoomAirTail     = apvts.getRawParameterValue ("roomAirTail");
+
+    pMotionOn        = apvts.getRawParameterValue ("motionOn");
+    pMotionShape     = apvts.getRawParameterValue ("motionShape");
+    pMotionMic[0]    = apvts.getRawParameterValue ("motionMic1");
+    pMotionMic[1]    = apvts.getRawParameterValue ("motionMic2");
+    pMotionMic[2]    = apvts.getRawParameterValue ("motionMic3");
+    pMotionMic[3]    = apvts.getRawParameterValue ("motionMic4");
+    pMotionMirror    = apvts.getRawParameterValue ("motionMirror");
+    pMotionRev       = apvts.getRawParameterValue ("motionRev");
+    pMotionRetrig    = apvts.getRawParameterValue ("motionRetrig");
+    pMotionSync      = apvts.getRawParameterValue ("motionSync");
+    pMotionRate      = apvts.getRawParameterValue ("motionRate");
+    pMotionDepthX    = apvts.getRawParameterValue ("motionDepthX");
+    pMotionDepthY    = apvts.getRawParameterValue ("motionDepthY");
 
     pSource          = apvts.getRawParameterValue ("source");
     pMonitorType     = apvts.getRawParameterValue ("monitorType");
@@ -70,6 +85,21 @@ ShangriLiveStudioProcessor::ShangriLiveStudioProcessor()
 
     pInputGain       = apvts.getRawParameterValue ("inputGain");
     pOutputGain      = apvts.getRawParameterValue ("outputGain");
+
+    // Inicializa curva Custom Draw con una espiral suave por defecto + posiciones iniciales de atriles
+    for (int i = 0; i < MotionCurveEval::CustomPoints; ++i)
+    {
+        const float ph = static_cast<float> (i) / static_cast<float> (MotionCurveEval::CustomPoints);
+        float cx = 0.0f, cy = 0.0f;
+        MotionCurveEval::evaluatePreset (7, ph, cx, cy);
+        customCurveX[static_cast<size_t> (i)].store (cx, std::memory_order_relaxed);
+        customCurveY[static_cast<size_t> (i)].store (cy, std::memory_order_relaxed);
+    }
+    for (size_t i = 0; i < 4; ++i)
+    {
+        animMicX[i].store (loadParam (pMicX[i]), std::memory_order_relaxed);
+        animMicY[i].store (loadParam (pMicY[i]), std::memory_order_relaxed);
+    }
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::createParameterLayout()
@@ -108,12 +138,37 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
     p.push_back (std::make_unique<juce::AudioParameterBool> ("roomDeMud", "Stage De-Mud", false));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("mainStereo", "Stage Close Stereo", false));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("pairSpread", "FOH Pair Width", 0.0f, 1.5f, 1.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("roomAttack", "Stage Attack (Mics 2-4)", 0.0f, 1.0f, 0.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("roomAirTail", "Venue Air / Tail", 0.0f, 1.0f, 0.40f));
+
+    // 360° Motion Animator (12 figuras + Custom Draw, 4 mic toggles, Mirror, Rev, Retrig, Sync, Rate, Depth X/Y)
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("motionOn", "360 Motion ON", false));
+    p.push_back (std::make_unique<juce::AudioParameterChoice> (
+        "motionShape", "Motion Shape", juce::StringArray {
+            "Square", "Circle 360", "Triangle", "Line F-B", "Line L-R",
+            "Sine Wave", "Zig-Zag", "Infinity", "Lissajous", "Clover",
+            "Double Orbit", "Star", "Custom Draw"
+        }, 7));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("motionMic1", "Motion Mic 1 (Close)", false));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("motionMic2", "Motion Mic 2 (FOH)",   true));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("motionMic3", "Motion Mic 3 (Shot L)", true));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("motionMic4", "Motion Mic 4 (Shot R)", true));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("motionMirror", "Motion Mirror 3+4", true));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("motionRev",    "Motion Reverse",    false));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("motionRetrig", "Motion Retrigger",  true));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("motionSync",   "Motion BPM Sync",   true));
+    p.push_back (std::make_unique<juce::AudioParameterChoice> (
+        "motionRate", "Motion Rate", juce::StringArray {
+            "16 Bars", "8 Bars", "4 Bars", "2 Bars", "1 Bar", "1/2", "1/4", "1/8"
+        }, 4));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("motionDepthX", "Motion Depth X", 0.0f, 1.0f, 0.65f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("motionDepthY", "Motion Depth Y", 0.0f, 1.0f, 0.55f));
 
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "source", "Source", juce::StringArray {
             "Vocals", "Drums", "Ensemble", "PA / Monitors",
-            "Guitar Cab (Mono)", "Guitar Cab (Stereo)", "Bass Amp (Low End)"
+            "Guitar Cab (Mono)", "Guitar Cab (Stereo)", "Bass Amp (Low End)",
+            "Line / Direct", "FRFR Cab", "PA Line Array + Subs"
         }, 0));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "monitorType", "PA / Monitor", juce::StringArray { "Altec Main", "NS-10 Nearfield", "JBL PA Wedge" }, 2));
@@ -163,13 +218,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
         }, 0));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("eqHpf", "HPF (Hz)", 20.0f, 300.0f, 20.0f));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
-        "eqLowFreq", "Low Freq", juce::StringArray { "60 Hz", "110 Hz", "220 Hz" }, 1));
+        "eqLowFreq", "Low Freq", juce::StringArray { "Pos 1 (Sub)", "Pos 2 (Low)", "Pos 3 (Warm)", "Pos 4 (Upper)", "Pos 5 (Body)" }, 2));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("eqLow", "Low (dB)", -12.0f, 12.0f, 0.0f));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
-        "eqMidFreq", "Mid Freq", juce::StringArray { "350 Hz", "700 Hz", "1.6 kHz", "3.2 kHz", "4.8 kHz" }, 2));
+        "eqMidFreq", "Mid Freq", juce::StringArray { "Pos 1 (Low-Mid)", "Pos 2 (Warm-Mid)", "Pos 3 (Core)", "Pos 4 (Presence)", "Pos 5 (Bite)" }, 2));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("eqMid", "Mid (dB)", -12.0f, 12.0f, 0.0f));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
-        "eqHighFreq", "High Freq", juce::StringArray { "10 kHz", "12 kHz", "16 kHz" }, 1));
+        "eqHighFreq", "High Freq", juce::StringArray { "Pos 1 (Presence)", "Pos 2 (Sheen)", "Pos 3 (Classic)", "Pos 4 (Air)", "Pos 5 (Ultra)" }, 2));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("eqHigh", "High (dB)", -12.0f, 12.0f, 0.0f));
 
     // Compresor Principal + Compresor Paralelo
@@ -186,7 +241,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
     p.push_back (std::make_unique<juce::AudioParameterBool> ("parCompOn", "Parallel Comp ON", false));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("parCompAmt", "Parallel Blend", 0.0f, 1.0f, 0.35f));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
-        "parCompRoute", "Parallel Target", juce::StringArray { "All Bus", "Stage Mics", "Chamber" }, 1));
+        "parCompRoute", "Parallel Target", juce::StringArray { "All Bus", "Stage Mics", "Chamber", "Close Mic" }, 1));
 
     // Master Input & Output
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("inputGain",  "Input (dB)",  -18.0f, 18.0f, 0.0f));
@@ -201,6 +256,174 @@ void ShangriLiveStudioProcessor::loadCustomIR (const juce::File& file)
     acousticEngine.loadCustomImpulseResponse (file);
     apvts.state.setProperty ("customIRPath", file.getFullPathName(), nullptr);
 }
+
+void ShangriLiveStudioProcessor::setCustomMotionCurve (const std::array<float, MotionCurveEval::CustomPoints>& xs,
+                                                       const std::array<float, MotionCurveEval::CustomPoints>& ys)
+{
+    juce::String encoded;
+    encoded.preallocateBytes (MotionCurveEval::CustomPoints * 14);
+    for (int i = 0; i < MotionCurveEval::CustomPoints; ++i)
+    {
+        const float cx = std::clamp (xs[static_cast<size_t> (i)], -1.0f, 1.0f);
+        const float cy = std::clamp (ys[static_cast<size_t> (i)], -1.0f, 1.0f);
+        customCurveX[static_cast<size_t> (i)].store (cx, std::memory_order_relaxed);
+        customCurveY[static_cast<size_t> (i)].store (cy, std::memory_order_relaxed);
+        if (i > 0) encoded << ";";
+        encoded << juce::String (cx, 3) << "," << juce::String (cy, 3);
+    }
+    apvts.state.setProperty ("customMotionCurve", encoded, nullptr);
+}
+
+void ShangriLiveStudioProcessor::getCustomMotionCurve (std::array<float, MotionCurveEval::CustomPoints>& xs,
+                                                       std::array<float, MotionCurveEval::CustomPoints>& ys) const noexcept
+{
+    for (int i = 0; i < MotionCurveEval::CustomPoints; ++i)
+    {
+        xs[static_cast<size_t> (i)] = customCurveX[static_cast<size_t> (i)].load (std::memory_order_relaxed);
+        ys[static_cast<size_t> (i)] = customCurveY[static_cast<size_t> (i)].load (std::memory_order_relaxed);
+    }
+}
+
+void ShangriLiveStudioProcessor::evaluateCurrentMotionShape (int shapeIdx, float phase01, float& outX, float& outY) const noexcept
+{
+    if (shapeIdx < 12)
+    {
+        MotionCurveEval::evaluatePreset (shapeIdx, phase01, outX, outY);
+        return;
+    }
+
+    const float ph = phase01 - std::floor (phase01);
+    const float fIdx = ph * static_cast<float> (MotionCurveEval::CustomPoints);
+    const int i0 = static_cast<int> (fIdx) % MotionCurveEval::CustomPoints;
+    const int i1 = (i0 + 1) % MotionCurveEval::CustomPoints;
+    const float frac = fIdx - std::floor (fIdx);
+
+    const float x0 = customCurveX[static_cast<size_t> (i0)].load (std::memory_order_relaxed);
+    const float x1 = customCurveX[static_cast<size_t> (i1)].load (std::memory_order_relaxed);
+    const float y0 = customCurveY[static_cast<size_t> (i0)].load (std::memory_order_relaxed);
+    const float y1 = customCurveY[static_cast<size_t> (i1)].load (std::memory_order_relaxed);
+    outX = x0 + (x1 - x0) * frac;
+    outY = y0 + (y1 - y0) * frac;
+}
+
+void ShangriLiveStudioProcessor::updateMotionAnimator (int numSamples)
+{
+    const bool mOn = loadParam (pMotionOn) >= 0.5f;
+    const float blockSec = static_cast<float> (numSamples) / static_cast<float> (std::max (8000.0, currentSampleRate));
+    const float blendAlpha = 1.0f - std::exp (-blockSec / 0.045f);
+    motionBlend += blendAlpha * ((mOn ? 1.0f : 0.0f) - motionBlend);
+
+    if (! mOn && motionBlend < 0.001f)
+    {
+        motionBlend = 0.0f;
+        motionOffsetX.fill (0.0f);
+        motionOffsetY.fill (0.0f);
+        motionVisActive.store (false, std::memory_order_relaxed);
+        for (size_t i = 0; i < 4; ++i)
+        {
+            animMicX[i].store (loadParam (pMicX[i]), std::memory_order_relaxed);
+            animMicY[i].store (loadParam (pMicY[i]), std::memory_order_relaxed);
+        }
+        return;
+    }
+
+    const int  shapeIdx = std::clamp (static_cast<int> (loadParam (pMotionShape)), 0, 12);
+    const int  rateIdx  = std::clamp (static_cast<int> (loadParam (pMotionRate)), 0, 7);
+    const bool syncOn   = loadParam (pMotionSync) >= 0.5f;
+    const bool revOn    = loadParam (pMotionRev) >= 0.5f;
+    const bool retrigOn = loadParam (pMotionRetrig) >= 0.5f;
+    const bool mirrorOn = loadParam (pMotionMirror) >= 0.5f;
+    const float depthX  = std::clamp (loadParam (pMotionDepthX), 0.0f, 1.0f);
+    const float depthY  = std::clamp (loadParam (pMotionDepthY), 0.0f, 1.0f);
+
+    static constexpr std::array<double, 8> barsTable   { 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0.125 };
+    static constexpr std::array<double, 8> freeHzTable { 0.06, 0.12, 0.24, 0.45, 0.85, 1.50, 2.60, 4.20 };
+
+    double bpm = 120.0;
+    bool hostPlaying = false;
+    bool hasPpq = false;
+    double ppqPos = 0.0;
+
+    if (auto* ph = getPlayHead())
+    {
+        if (const auto pos = ph->getPosition())
+        {
+            if (const auto b = pos->getBpm())
+                if (*b > 20.0 && *b < 400.0) bpm = *b;
+            hostPlaying = pos->getIsPlaying();
+            if (const auto ppq = pos->getPpqPosition())
+            {
+                ppqPos = *ppq;
+                hasPpq = true;
+            }
+        }
+    }
+
+    if (retrigOn && hostPlaying && (! wasHostPlaying || (hasPpq && ppqPos + 0.05 < lastHostPpq)))
+        motionFreePhase = 0.0;
+
+    wasHostPlaying = hostPlaying;
+    if (hasPpq) lastHostPpq = ppqPos;
+
+    double phase01 = 0.0;
+    if (syncOn)
+    {
+        const double cycleQuarterNotes = barsTable[static_cast<size_t> (rateIdx)] * 4.0;
+        if (hostPlaying && hasPpq)
+        {
+            const double p = std::fmod (std::max (0.0, ppqPos) / cycleQuarterNotes, 1.0);
+            phase01 = (p < 0.0) ? (p + 1.0) : p;
+            motionFreePhase = phase01;
+        }
+        else
+        {
+            const double hz = (bpm / 60.0) / cycleQuarterNotes;
+            motionFreePhase = std::fmod (motionFreePhase + static_cast<double> (blockSec) * hz, 1.0);
+            phase01 = motionFreePhase;
+        }
+    }
+    else
+    {
+        const double hz = freeHzTable[static_cast<size_t> (rateIdx)];
+        motionFreePhase = std::fmod (motionFreePhase + static_cast<double> (blockSec) * hz, 1.0);
+        phase01 = motionFreePhase;
+    }
+
+    if (revOn)
+        phase01 = 1.0 - phase01;
+
+    float rawX = 0.0f, rawY = 0.0f;
+    evaluateCurrentMotionShape (shapeIdx, static_cast<float> (phase01), rawX, rawY);
+
+    motionCursorX.store (rawX, std::memory_order_relaxed);
+    motionCursorY.store (rawY, std::memory_order_relaxed);
+    motionVisActive.store (true, std::memory_order_relaxed);
+
+    const float dx = rawX * depthX * 0.85f * motionBlend;
+    const float dy = rawY * depthY * 0.44f * motionBlend;
+
+    for (size_t i = 0; i < 4; ++i)
+    {
+        const bool micActive = loadParam (pMotionMic[i]) >= 0.5f;
+        if (micActive)
+        {
+            const float xSign = (mirrorOn && i == 3) ? -1.0f : 1.0f;
+            motionOffsetX[i] = dx * xSign;
+            motionOffsetY[i] = dy;
+        }
+        else
+        {
+            motionOffsetX[i] = 0.0f;
+            motionOffsetY[i] = 0.0f;
+        }
+
+        const float effX = std::clamp (loadParam (pMicX[i]) + motionOffsetX[i], -1.0f, 1.0f);
+        const float effY = std::clamp (loadParam (pMicY[i]) + motionOffsetY[i],  0.0f, 1.0f);
+        animMicX[i].store (effX, std::memory_order_relaxed);
+        animMicY[i].store (effY, std::memory_order_relaxed);
+    }
+}
+
 
 void ShangriLiveStudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
@@ -246,21 +469,23 @@ void ShangriLiveStudioProcessor::updateFiltersAndChain (bool force)
     const int srcIdx   = static_cast<int> (loadParam (pSource));
     const int monIdx   = static_cast<int> (loadParam (pMonitorType));
     const float drvAmt = loadParam (pConsoleDrive);
+    const bool mainSt  = loadParam (pMainStereo) >= 0.5f;
 
-    const float mic1X = loadParam (pMicX[0]);
-    const float mic1Y = loadParam (pMicY[0]);
+    const float mic1X = std::clamp (loadParam (pMicX[0]) + motionOffsetX[0], -1.0f, 1.0f);
+    const float mic1Y = std::clamp (loadParam (pMicY[0]) + motionOffsetY[0],  0.0f, 1.0f);
     const float offAxisAngle = std::atan2 (std::abs (mic1X), 0.25f + mic1Y);
     const float offAxisNorm  = std::clamp (offAxisAngle / (juce::MathConstants<float>::pi * 0.42f), 0.0f, 1.0f);
 
-    if (force || srcIdx != lastSrcIdx || monIdx != lastMonIdx
+    if (force || srcIdx != lastSrcIdx || monIdx != lastMonIdx || mainSt != lastMainStereo
         || std::abs (drvAmt - lastDrvAmt) > 0.002f || std::abs (offAxisNorm - lastOffAxis) > 0.01f)
     {
         monitorVoicing.configure (srcIdx == 3, monIdx, drvAmt, offAxisNorm);
-        cabVoicing.configure (srcIdx, drvAmt, offAxisNorm);
-        lastSrcIdx  = srcIdx;
-        lastMonIdx  = monIdx;
-        lastDrvAmt  = drvAmt;
-        lastOffAxis = offAxisNorm;
+        cabVoicing.configure (srcIdx, monIdx, drvAmt, offAxisNorm, mainSt);
+        lastSrcIdx     = srcIdx;
+        lastMonIdx     = monIdx;
+        lastDrvAmt     = drvAmt;
+        lastOffAxis    = offAxisNorm;
+        lastMainStereo = mainSt;
     }
 
     const int eqType      = static_cast<int> (loadParam (pEqType));
@@ -328,13 +553,18 @@ void ShangriLiveStudioProcessor::processRoomStage (juce::AudioBuffer<float>& buf
     cfg.deMudOn           = loadParam (pRoomDeMud) >= 0.5f;
     cfg.soloMask          = soloMask.load (std::memory_order_relaxed);
     cfg.pairSpread        = loadParam (pPairSpread);
+    cfg.roomAttack        = loadParam (pRoomAttack);
     cfg.roomAirTail       = loadParam (pRoomAirTail);
     cfg.roomParallelCrush = parOn && (parRoute == 1);
+    cfg.mainParallelCrush = parOn && (parRoute == 3);
     cfg.roomParallelAmt   = loadParam (pParCompAmt);
 
-    cfg.micX    = { loadParam (pMicX[0]), loadParam (pMicX[1]), loadParam (pMicX[2]), loadParam (pMicX[3]) };
-    cfg.micY    = { loadParam (pMicY[0]), loadParam (pMicY[1]), loadParam (pMicY[2]), loadParam (pMicY[3]) };
-    cfg.micGain = { loadParam (pMicGain[0]), loadParam (pMicGain[1]), loadParam (pMicGain[2]), loadParam (pMicGain[3]) };
+    for (size_t i = 0; i < 4; ++i)
+    {
+        cfg.micX[i]    = std::clamp (loadParam (pMicX[i]) + motionOffsetX[i], -1.0f, 1.0f);
+        cfg.micY[i]    = std::clamp (loadParam (pMicY[i]) + motionOffsetY[i],  0.0f, 1.0f);
+        cfg.micGain[i] = loadParam (pMicGain[i]);
+    }
 
     acousticEngine.processMultiMicRoom (buffer, cfg, mainTapOut);
 }
@@ -412,6 +642,7 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         setLatencySamples (hqMode ? consoleChain.getOversampledLatencySamples() : 0);
     }
 
+    updateMotionAnimator (numSamples);
     updateFiltersAndChain (false);
 
     if (buffer.getNumChannels() >= 2)
@@ -575,6 +806,28 @@ void ShangriLiveStudioProcessor::setStateInformation (const void* data, int size
             const juce::File irFile (irPath);
             if (irFile.existsAsFile())
                 acousticEngine.loadCustomImpulseResponse (irFile);
+        }
+
+        const juce::String curveStr = apvts.state.getProperty ("customMotionCurve").toString();
+        if (curveStr.isNotEmpty())
+        {
+            juce::StringArray tokens;
+            tokens.addTokens (curveStr, ";", "");
+            if (tokens.size() == MotionCurveEval::CustomPoints)
+            {
+                for (int i = 0; i < MotionCurveEval::CustomPoints; ++i)
+                {
+                    const auto& pair = tokens[i];
+                    const int comma = pair.indexOfChar (',');
+                    if (comma > 0)
+                    {
+                        const float cx = std::clamp (pair.substring (0, comma).getFloatValue(), -1.0f, 1.0f);
+                        const float cy = std::clamp (pair.substring (comma + 1).getFloatValue(), -1.0f, 1.0f);
+                        customCurveX[static_cast<size_t> (i)].store (cx, std::memory_order_relaxed);
+                        customCurveY[static_cast<size_t> (i)].store (cy, std::memory_order_relaxed);
+                    }
+                }
+            }
         }
 
         updateFiltersAndChain (true);
