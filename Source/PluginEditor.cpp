@@ -752,28 +752,17 @@ const juce::Image& SharedLiveAssets::getOrCreateEditorBg (int width, int height,
 
     if (neonTitleImg.isValid())
     {
-        const juce::Rectangle<float> neonRect (static_cast<float> (header.getX()) + 12.0f,
-                                               static_cast<float> (header.getY()) + 4.0f,
-                                               348.0f, 42.0f);
+        const juce::Rectangle<float> neonRect (static_cast<float> (header.getX()) + 14.0f,
+                                               static_cast<float> (header.getY()) + 11.0f,
+                                               348.0f, 46.0f);
         g.drawImage (neonTitleImg, neonRect,
                      juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid | juce::RectanglePlacement::onlyReduceInSize);
-
-        g.setColour (juce::Colour (0xff64c2f5));
-        g.setFont (juce::Font (juce::FontOptions (9.0f).withStyle ("Bold")));
-        g.drawText ("FOH LIVE VENUES  |  3D 4-MIC STAGE  |  360 MOTION ANIMATOR",
-                    juce::Rectangle<int> (header.getX() + 14, header.getY() + 49, 358, 14),
-                    juce::Justification::centredLeft);
     }
     else
     {
         g.setColour (juce::Colour (0xfff0f6fc));
-        g.setFont (juce::Font (juce::FontOptions (21.0f).withStyle ("Bold")));
-        g.drawText ("SHANGRI-LIVE STUDIO", header.reduced (14, 8).removeFromTop (26), juce::Justification::centredLeft);
-
-        g.setColour (juce::Colour (0xff64c2f5));
-        g.setFont (juce::Font (juce::FontOptions (9.4f).withStyle ("Bold")));
-        g.drawText ("FOH LIVE VENUES  |  3D 4-MIC STAGE  |  360 MOTION ANIMATOR",
-                    header.reduced (14, 0).withTrimmedTop (38), juce::Justification::centredLeft);
+        g.setFont (juce::Font (juce::FontOptions (22.0f).withStyle ("Bold")));
+        g.drawText ("SHANGRI-LIVE STUDIO", header.reduced (14, 18), juce::Justification::centredLeft);
     }
 
     auto presetBar = bounds.removeFromTop (32);
@@ -1043,6 +1032,66 @@ void TouringMetalLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleB
 //==============================================================================
 // LivePanelTabButton
 //==============================================================================
+//==============================================================================
+// LiveMiniIconButton (Flechas vectoriales nitidas <, >, Undo, Redo en Touring Metal)
+//==============================================================================
+void LiveMiniIconButton::paintButton (juce::Graphics& g, bool isOver, bool isDown)
+{
+    auto area = getLocalBounds().toFloat().reduced (0.5f);
+    const bool en = isEnabled();
+
+    g.setColour (isDown ? juce::Colour (0xff4ea9de)
+                        : (isOver && en ? juce::Colour (0xff24303e) : juce::Colour (0xff151c26)));
+    g.fillRoundedRectangle (area, 4.0f);
+    g.setColour (en ? juce::Colour (0xff5cb8ed) : juce::Colour (0xff364556));
+    g.drawRoundedRectangle (area, 4.0f, 1.0f);
+
+    const float cx = area.getCentreX();
+    const float cy = area.getCentreY();
+    const juce::Colour col = isDown ? juce::Colour (0xff0b1017)
+                                    : (en ? juce::Colour (0xffe8f3fc) : juce::Colour (0xff5c6d80));
+    g.setColour (col);
+
+    if (iconType == IconType::Prev || iconType == IconType::Next)
+    {
+        const float dir = (iconType == IconType::Next) ? 1.0f : -1.0f;
+        juce::Path tri;
+        tri.addTriangle (cx - dir * 3.0f, cy - 4.0f,
+                         cx - dir * 3.0f, cy + 4.0f,
+                         cx + dir * 3.8f, cy);
+        g.fillPath (tri);
+    }
+    else
+    {
+        const bool isUndo = (iconType == IconType::Undo);
+        juce::Path arc;
+        if (isUndo)
+        {
+            arc.startNewSubPath (cx - 4.2f, cy - 1.4f);
+            arc.quadraticTo     (cx + 0.8f, cy - 5.2f, cx + 4.4f, cy - 0.6f);
+            arc.quadraticTo     (cx + 5.2f, cy + 3.4f, cx + 0.5f, cy + 4.0f);
+            g.strokePath (arc, juce::PathStrokeType (1.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            juce::Path tip;
+            tip.startNewSubPath (cx - 4.8f, cy - 4.8f);
+            tip.lineTo          (cx - 5.2f, cy - 0.8f);
+            tip.lineTo          (cx - 1.0f, cy - 0.8f);
+            g.strokePath (tip, juce::PathStrokeType (1.40f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
+        }
+        else
+        {
+            arc.startNewSubPath (cx + 4.2f, cy - 1.4f);
+            arc.quadraticTo     (cx - 0.8f, cy - 5.2f, cx - 4.4f, cy - 0.6f);
+            arc.quadraticTo     (cx - 5.2f, cy + 3.4f, cx - 0.5f, cy + 4.0f);
+            g.strokePath (arc, juce::PathStrokeType (1.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            juce::Path tip;
+            tip.startNewSubPath (cx + 4.8f, cy - 4.8f);
+            tip.lineTo          (cx + 5.2f, cy - 0.8f);
+            tip.lineTo          (cx + 1.0f, cy - 0.8f);
+            g.strokePath (tip, juce::PathStrokeType (1.40f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
+        }
+    }
+}
+
 void LivePanelTabButton::paintButton (juce::Graphics& g, bool isOver, bool)
 {
     auto r = getLocalBounds().toFloat().reduced (0.5f);
@@ -2839,7 +2888,7 @@ void Live4MicStagePad::drawTipsOverlay (juce::Graphics& g, juce::Rectangle<float
         "2. Clean Bloom: Raise STAGE ATTACK so arena swells behind lyrics.\n"
         "3. Close Crush: Use PAR ROUTE = Close Mic for NY punch + open hall.",
 
-        "1. Live Punch: 1:CLOSE Stereo + 2:FOH + API 550A (5 real freqs).\n"
+        "1. Live Punch: 1:CLOSE Stereo + 2:FOH + El Gringo 55 (5 freqs).\n"
         "2. Transient-Safe Arena: Raise STAGE ATTACK to keep snare crack dry.\n"
         "3. 360 Orbit: Open 360 MOTION tab on Mics 2-4 to swirl the hall!",
 
@@ -2851,7 +2900,7 @@ void Live4MicStagePad::drawTipsOverlay (juce::Graphics& g, juce::Rectangle<float
         "2. Controlled Bounce: Keep FOH PAIR low and DE-MUD enabled.\n"
         "3. Wide Crowd: Blend SHOTGUN L/R for realistic arena dispersion.",
 
-        "1. Stage Bite: 1:CLOSE near cab + Neve Drive at 30%.\n"
+        "1. Stage Bite: 1:CLOSE near cab + El British 73 Drive at 30%.\n"
         "2. Variable Haas: PHASE SAFE OFF, Mic 1 Left + Mic 4 animated F<->B.\n"
         "3. Solo Throw: Enable LIVE CONCERT FX (Arena Throw) on lead parts.",
 
@@ -2860,7 +2909,7 @@ void Live4MicStagePad::drawTipsOverlay (juce::Graphics& g, juce::Rectangle<float
         "3. 360 Swirl: Animate Mics 3+4 with MIRROR ON for balanced motion.",
 
         "1. Tight Sub: 1:CLOSE centered + Comp SC FILTER ON.\n"
-        "2. Live Weight: Subtle FOH PAIR + Pultec 30/60 Hz low boost.\n"
+        "2. Live Weight: Subtle FOH PAIR + El Gringo NY 30/60 Hz boost.\n"
         "3. Clean Low-End: Keep PHASE SAFE locked on all stands.",
 
         "1. Zero Double-Cab: Flat 20Hz-20kHz path for NAM/IR & synths.\n"
@@ -3455,11 +3504,14 @@ void Live4MicStagePad::mouseDown (const juce::MouseEvent& e)
     const auto baseY = loadP (pMicY[static_cast<size_t> (selectedStand)]);
     const auto currentBase = coordsToStagePos (baseX, baseY, static_cast<int> (loadP (pRoom)), area);
 
+    dragStartBase = currentBase;
+    dragAxisLock = 0;
     if (dist < 48.0f)
         dragOffset = currentBase - e.position;
     else
     {
         dragOffset = { 0.0f, 0.0f };
+        dragStartBase = e.position;
         updateStandFromBasePoint (selectedStand, e.position, area);
     }
     repaint();
@@ -3481,12 +3533,29 @@ void Live4MicStagePad::mouseDrag (const juce::MouseEvent& e)
 {
     if (! isDragging) return;
     auto area = getLocalBounds().toFloat().reduced (2.0f);
-    updateStandFromBasePoint (selectedStand, e.position + dragOffset, area);
+    auto targetBase = e.position + dragOffset;
+
+    if (e.mods.isShiftDown())
+    {
+        const float dx = std::abs (targetBase.x - dragStartBase.x);
+        const float dy = std::abs (targetBase.y - dragStartBase.y);
+        if (dragAxisLock == 0 && (dx > 4.0f || dy > 4.0f))
+            dragAxisLock = (dx >= dy) ? 1 : 2;
+        if (dragAxisLock == 1)      targetBase.y = dragStartBase.y;
+        else if (dragAxisLock == 2) targetBase.x = dragStartBase.x;
+    }
+    else
+    {
+        dragAxisLock = 0;
+    }
+
+    updateStandFromBasePoint (selectedStand, targetBase, area);
 }
 
 void Live4MicStagePad::mouseUp (const juce::MouseEvent& e)
 {
     isDragging = false;
+    dragAxisLock = 0;
     endDragGesture();
     mouseMove (e);
 }
@@ -3551,7 +3620,8 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
         pEqSlotOn[sIdx]   = audioProcessor.apvts.getRawParameterValue (pfx + "On");
         pEqSlotType[sIdx] = audioProcessor.apvts.getRawParameterValue (pfx + "Type");
     }
-    pChamberOn  = audioProcessor.apvts.getRawParameterValue ("chamberOn");
+    pChamberOn   = audioProcessor.apvts.getRawParameterValue ("chamberOn");
+    pChamberType = audioProcessor.apvts.getRawParameterValue ("chamberType");
     pMotionOn     = audioProcessor.apvts.getRawParameterValue ("motionOn");
     pMotionMode   = audioProcessor.apvts.getRawParameterValue ("motionMode");
     pMotionMirror = audioProcessor.apvts.getRawParameterValue ("motionMirror");
@@ -3562,62 +3632,62 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
 
     roomPad.onSelectedStandChanged = [this] (int selIdx) { updateSelectedStandButtonsUI (selIdx); };
 
-    presetLbl.setText ("PRESETS", juce::dontSendNotification);
+    presetLbl.setText ("PRESET", juce::dontSendNotification);
     presetLbl.setColour (juce::Label::textColourId, juce::Colour (0xff64c2f5));
-    presetLbl.setFont (juce::Font (juce::FontOptions (9.6f).withStyle ("Bold")));
+    presetLbl.setFont (juce::Font (juce::FontOptions (9.4f).withStyle ("Bold")));
     canvasRoot.addAndMakeVisible (presetLbl);
 
-    presetBox.addItemList ({
-        "01. Vocal - Stadium Rock Lead (Slap + Throw)",
-        "02. Vocal - Club Intimate Lead (Tape Slap)",
-        "03. Vocal - Concert Hall Epic Arena",
-        "04. Vocal - Arena Ballad (Long Throw + Bloom)",
-        "05. Vocal - Close Mic NY Crush (Upfront FOH)",
-        "06. Vocal - Backing Choir 360 Stage Arch",
-        "07. Vocal - Tight Club Haas Doubler (L/R)",
-        "08. Vocal - Pure Parallel Slap & Throw (No Stage)",
-        "09. 360 Microshift - F-B Linear Push-Pull (MIR:XY)",
-        "10. 360 Breath - F-B Smooth Groove (Start 0 deg)",
-        "11. 360 Pan - L-R Beat Ping-Pong (Start 270 deg)",
-        "12. 360 Cross - Diagonal Stadium X (MIR: X)",
-        "13. 360 Swell - Reverse Rush Ramp (85% Slow)",
-        "14. 360 Arch - Dry Center / Deep Sides (Stage Arch)",
-        "15. 360 Pendulum - Wide Sides / Deep Center (U-Arc)",
-        "16. 360 Doppler - Stadium 65m Fly-By (Circle 360)",
-        "17. 360 Quad - 4-Corner Arena Tour (Square)",
-        "18. 360 Bloom - Mono-to-Wide Cinema (V-Bloom)",
-        "19. Drums - Venue Club Punch (24m)",
-        "20. Drums - Concert Hall Big Kit (34m)",
-        "21. Drums - Stadium Massive Arena (65m)",
-        "22. Drums - Transient-Safe Arena Bloom (Attack)",
-        "23. Drums - Close Mic NY Slam + Clean Hall",
-        "24. Drums - 360 Infinity Hall Swirl (Close Fixed)",
-        "25. Drums - 360 Backbeat Comb Phaser (F-B Smooth)",
-        "26. Guitar - Venue Rock Cab Live (Mono)",
-        "27. Guitar - Stadium Wide Stereo Wall",
-        "28. Guitar - NAM / Pedalboard Line Direct Stadium",
-        "29. Guitar - NAM / Modeler FRFR White 12\" Club",
-        "30. Guitar - Dual Stereo FRFR Rig (Concert Hall)",
-        "31. Guitar - 360 Natural Microshift (Organic Drift)",
-        "32. Guitar - 360 Variable Haas Wall (F-B Linear)",
-        "33. Bass - Venue Live Amp Weight (Pultec)",
-        "34. Bass - Modern Rig FRFR 15\" Arena",
-        "35. Bass - Stadium Sub Anchor + Close Crush",
-        "36. Synth / Keys - 360 Organic Drift Space (Stadium)",
-        "37. Full Band - Concert Hall Broadcast Mix",
-        "38. PA System - Line Array + Subs (Stadium FOH)",
-        "39. PA System - JBL Wedge Stage Re-Mic (Club)",
-        "40. Aux 100% Wet - Concert Hall Reverb Bus"
-    }, 1);
-    const int savedPreset = static_cast<int> (audioProcessor.apvts.state.getProperty ("currentPreset", 0));
-    presetBox.setSelectedItemIndex (std::clamp (savedPreset, 0, presetBox.getNumItems() - 1), juce::dontSendNotification);
+    prevPresetBtn.onClick = [this] { stepPreset (-1); };
+    nextPresetBtn.onClick = [this] { stepPreset (1); };
+    presetMenuBtn.onClick = [this] { showPresetPackMenu(); };
+    canvasRoot.addAndMakeVisible (prevPresetBtn);
+    canvasRoot.addAndMakeVisible (presetBox);
+    canvasRoot.addAndMakeVisible (nextPresetBtn);
+    canvasRoot.addAndMakeVisible (presetMenuBtn);
+
     presetBox.onChange = [this]
     {
-        const int idx = presetBox.getSelectedItemIndex();
-        audioProcessor.apvts.state.setProperty ("currentPreset", idx, nullptr);
-        applyFactoryPreset (idx);
+        const int id = presetBox.getSelectedId();
+        if (id > 0)
+            selectPresetByMenuId (id);
     };
-    canvasRoot.addAndMakeVisible (presetBox);
+
+    const juce::String savedPresetPath = audioProcessor.apvts.state.getProperty ("currentPresetPath").toString();
+    const int savedPresetIdx = static_cast<int> (audioProcessor.apvts.state.getProperty ("currentPreset", 0));
+    rebuildPresetMenu (savedPresetPath, savedPresetIdx);
+
+    abABtn.setClickingTogglesState (false);
+    abBBtn.setClickingTogglesState (false);
+    abABtn.onClick    = [this] { audioProcessor.selectAbSlot (0); updateAbButtonsUI(); motionPad.repaint(); };
+    abBBtn.onClick    = [this] { audioProcessor.selectAbSlot (1); updateAbButtonsUI(); motionPad.repaint(); };
+    abCopyBtn.onClick = [this] { audioProcessor.copyActiveAbToOther(); updateAbButtonsUI(); };
+    canvasRoot.addAndMakeVisible (abABtn);
+    canvasRoot.addAndMakeVisible (abBBtn);
+    canvasRoot.addAndMakeVisible (abCopyBtn);
+
+    undoBtn.onClick = [this] { audioProcessor.performUndo(); updateUndoRedoButtonsUI(); motionPad.repaint(); };
+    redoBtn.onClick = [this] { audioProcessor.performRedo(); updateUndoRedoButtonsUI(); motionPad.repaint(); };
+    canvasRoot.addAndMakeVisible (undoBtn);
+    canvasRoot.addAndMakeVisible (redoBtn);
+
+    const bool savedMono = static_cast<bool> (audioProcessor.apvts.state.getProperty ("monoCheck", false));
+    monoCheckBtn.setToggleState (savedMono, juce::dontSendNotification);
+    audioProcessor.setMonoCheck (savedMono);
+    monoCheckBtn.onClick = [this]
+    {
+        const bool m = monoCheckBtn.getToggleState();
+        audioProcessor.setMonoCheck (m);
+        audioProcessor.apvts.state.setProperty ("monoCheck", m, nullptr);
+    };
+    canvasRoot.addAndMakeVisible (monoCheckBtn);
+
+    const bool savedIoLock = static_cast<bool> (audioProcessor.apvts.state.getProperty ("ioLock", false));
+    ioLockBtn.setToggleState (savedIoLock, juce::dontSendNotification);
+    ioLockBtn.onClick = [this]
+    {
+        audioProcessor.apvts.state.setProperty ("ioLock", ioLockBtn.getToggleState(), nullptr);
+    };
+    canvasRoot.addAndMakeVisible (ioLockBtn);
 
     const bool savedSnap = static_cast<bool> (audioProcessor.apvts.state.getProperty ("snapCenter", true));
     snapCenterBtn.setToggleState (savedSnap, juce::dontSendNotification);
@@ -3801,10 +3871,10 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     setupCombo (monitorBox,    { "Altec Main", "NS-10 Nearfield", "JBL PA Wedge" }, monitorLbl, "PA / MONITOR");
     setupCombo (roomBox,       { "Venue (Club)", "Concert Hall", "Stadium" }, roomLbl, "LIVE VENUE");
     setupCombo (wallsBox,      { "Crowd Damped", "Live / Empty" }, wallsLbl, "ACOUSTICS");
-    setupCombo (eqTubeBox,     { "Neve Class-A", "Pultec 12AX7", "API 2520", "SSL Clean" }, eqTubeLbl, "CONSOLE PREAMP");
+    setupCombo (eqTubeBox,     { "El British 73 (Class-A)", "El Gringo NY (Tube)", "El Gringo 55 (Punch)", "El Pulcro (Clean)" }, eqTubeLbl, "CONSOLE PREAMP");
     setupCombo (chamberBox,    { "Chamber 1 (Bright)", "Chamber 3 (Classic)", "Chamber 5 (Deep)", "Chamber 8 (Dense)", "Custom WAV IR" }, chamberLbl, "ECHO CHAMBER");
-    setupCombo (eqTypeBox,     { "Neve 1073 (British)", "Pultec EQP-1A (Tube)", "API 550A (Punch)", "SSL 4000E (Clean)" }, eqTypeLbl, "EQ MODEL");
-    setupCombo (compBox,       { "1176LN (FET)", "LA-2A (Opto)", "Mastering (Tube)" }, compLbl, "COMP MODEL");
+    setupCombo (eqTypeBox,     { "El British 73 (Warm)", "El Gringo NY (Tube)", "El Gringo 55 (Punch)", "El Pulcro (Clean)" }, eqTypeLbl, "EQ MODEL");
+    setupCombo (compBox,       { "El Rayo 76 (FET)", "Pasadena 2A (Opto)", "Mastering Tube" }, compLbl, "COMP MODEL");
     setupCombo (parRouteBox,   { "All Bus", "Stage Mics", "Chamber", "Close Mic" }, parRouteLbl, "PAR ROUTE");
 
     eqSlotMainBtn.onClick = [this] { setActiveEqSlot (0); };
@@ -4059,6 +4129,9 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     updateMotionMirrorUI       (pMotionMirror != nullptr ? static_cast<int> (pMotionMirror->load (std::memory_order_relaxed)) : 1);
     updateModeVisuals          (pMode != nullptr ? static_cast<int> (pMode->load (std::memory_order_relaxed)) : 1);
     setRightPanelTab           ((pMotionOn != nullptr && pMotionOn->load (std::memory_order_relaxed) >= 0.5f) ? 1 : 0);
+    updateChamberDecayFormatting (pChamberType != nullptr ? static_cast<int> (pChamberType->load (std::memory_order_relaxed)) : 1);
+    updateAbButtonsUI();
+    updateUndoRedoButtonsUI();
     lastStateRevision = audioProcessor.getStateRevision();
     layoutControls();
 
@@ -4107,8 +4180,19 @@ void ShangriLiveStudioEditor::syncUiPrefsFromState()
     roomPad.setLinkShotguns (savedLink);
     updateEqSlotHeaderUI();
 
+    const bool savedMono = static_cast<bool> (audioProcessor.apvts.state.getProperty ("monoCheck", false));
+    monoCheckBtn.setToggleState (savedMono, juce::dontSendNotification);
+    audioProcessor.setMonoCheck (savedMono);
+
+    const bool savedIoLock = static_cast<bool> (audioProcessor.apvts.state.getProperty ("ioLock", false));
+    ioLockBtn.setToggleState (savedIoLock, juce::dontSendNotification);
+
+    const juce::String savedPresetPath = audioProcessor.apvts.state.getProperty ("currentPresetPath").toString();
     const int savedPreset = static_cast<int> (audioProcessor.apvts.state.getProperty ("currentPreset", 0));
-    presetBox.setSelectedItemIndex (std::clamp (savedPreset, 0, presetBox.getNumItems() - 1), juce::dontSendNotification);
+    rebuildPresetMenu (savedPresetPath, savedPreset);
+    updateAbButtonsUI();
+    updateUndoRedoButtonsUI();
+    motionPad.repaint();
 }
 
 void ShangriLiveStudioEditor::timerCallback()
@@ -4165,6 +4249,16 @@ void ShangriLiveStudioEditor::timerCallback()
 
     chambersTabBtn.setModuleActive (pChamberOn != nullptr && pChamberOn->load (std::memory_order_relaxed) >= 0.5f);
     motionTabBtn.setModuleActive   (pMotionOn  != nullptr && pMotionOn->load  (std::memory_order_relaxed) >= 0.5f);
+
+    const int chNow = pChamberType != nullptr ? static_cast<int> (pChamberType->load (std::memory_order_relaxed)) : 1;
+    if (chNow != lastChamberTypeIdx)
+        updateChamberDecayFormatting (chNow);
+
+    if (audioProcessor.canUndo() != lastCanUndo || audioProcessor.canRedo() != lastCanRedo)
+        updateUndoRedoButtonsUI();
+
+    if (audioProcessor.getActiveAbSlot() != lastAbSlotUi)
+        updateAbButtonsUI();
 
     const auto curIrName = audioProcessor.getLoadedIRName();
     if (curIrName != lastIrName)
@@ -4388,6 +4482,11 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
     const juce::ScopedValueSetter<bool> presetGuard (isApplyingPreset, true);
     sourcePopupWasActive = false;
     sourceGraceTicks = 0;
+    audioProcessor.beginUndoTransaction ("Factory Preset");
+
+    const bool keepIo = ioLockBtn.getToggleState();
+    const float keptIn  = audioProcessor.apvts.getRawParameterValue ("inputGain")  != nullptr ? audioProcessor.apvts.getRawParameterValue ("inputGain")->load (std::memory_order_relaxed)  : 0.0f;
+    const float keptOut = audioProcessor.apvts.getRawParameterValue ("outputGain") != nullptr ? audioProcessor.apvts.getRawParameterValue ("outputGain")->load (std::memory_order_relaxed) : 0.0f;
 
     auto setParam = [this] (const juce::String& id, float plainVal)
     {
@@ -4472,8 +4571,8 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
     setParam ("compMix", 1.0f);
     setParam ("compScLink", 1.0f);
     setParam ("compScFilter", 0.0f);
-    setParam ("inputGain", 0.0f);
-    setParam ("outputGain", 0.0f);
+    setParam ("inputGain",  keepIo ? keptIn  : 0.0f);
+    setParam ("outputGain", keepIo ? keptOut : 0.0f);
 
     bool showMotionTab = false;
 
@@ -4907,8 +5006,396 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
     updateMonitorBoxForSource  (finalSrc);
     updateMotionModeUI   (pMotionMode   != nullptr ? static_cast<int> (pMotionMode->load (std::memory_order_relaxed))   : 0);
     updateMotionMirrorUI (pMotionMirror != nullptr ? static_cast<int> (pMotionMirror->load (std::memory_order_relaxed)) : 1);
+    updateChamberDecayFormatting (pChamberType != nullptr ? static_cast<int> (pChamberType->load (std::memory_order_relaxed)) : 1);
     if (showMotionTab)
         setRightPanelTab (1);
+}
+
+void ShangriLiveStudioEditor::rebuildPresetMenu (const juce::String& selectPathOrEmpty, int selectFactoryIdx)
+{
+    static const juce::StringArray factoryNames {
+        "01. Vocal - Stadium Rock Lead (Slap + Throw)",
+        "02. Vocal - Club Intimate Lead (Tape Slap)",
+        "03. Vocal - Concert Hall Epic Arena",
+        "04. Vocal - Arena Ballad (Long Throw + Bloom)",
+        "05. Vocal - Close Mic NY Crush (Upfront FOH)",
+        "06. Vocal - Backing Choir 360 Stage Arch",
+        "07. Vocal - Tight Club Haas Doubler (L/R)",
+        "08. Vocal - Pure Parallel Slap & Throw (No Stage)",
+        "09. 360 Microshift - F-B Linear Push-Pull (MIR:XY)",
+        "10. 360 Breath - F-B Smooth Groove (Start 0 deg)",
+        "11. 360 Pan - L-R Beat Ping-Pong (Start 270 deg)",
+        "12. 360 Cross - Diagonal Stadium X (MIR: X)",
+        "13. 360 Swell - Reverse Rush Ramp (85% Slow)",
+        "14. 360 Arch - Dry Center / Deep Sides (Stage Arch)",
+        "15. 360 Pendulum - Wide Sides / Deep Center (U-Arc)",
+        "16. 360 Doppler - Stadium 65m Fly-By (Circle 360)",
+        "17. 360 Quad - 4-Corner Arena Tour (Square)",
+        "18. 360 Bloom - Mono-to-Wide Cinema (V-Bloom)",
+        "19. Drums - Venue Club Punch (24m)",
+        "20. Drums - Concert Hall Big Kit (34m)",
+        "21. Drums - Stadium Massive Arena (65m)",
+        "22. Drums - Transient-Safe Arena Bloom (Attack)",
+        "23. Drums - Close Mic NY Slam + Clean Hall",
+        "24. Drums - 360 Infinity Hall Swirl (Close Fixed)",
+        "25. Drums - 360 Backbeat Comb Phaser (F-B Smooth)",
+        "26. Guitar - Venue Rock Cab Live (Mono)",
+        "27. Guitar - Stadium Wide Stereo Wall",
+        "28. Guitar - NAM / Pedalboard Line Direct Stadium",
+        "29. Guitar - NAM / Modeler FRFR White 12\" Club",
+        "30. Guitar - Dual Stereo FRFR Rig (Concert Hall)",
+        "31. Guitar - 360 Natural Microshift (Organic Drift)",
+        "32. Guitar - 360 Variable Haas Wall (F-B Linear)",
+        "33. Bass - Venue Live Amp Weight (El Gringo NY)",
+        "34. Bass - Modern Rig FRFR 15\" Arena",
+        "35. Bass - Stadium Sub Anchor + Close Crush",
+        "36. Synth / Keys - 360 Organic Drift Space (Stadium)",
+        "37. Full Band - Concert Hall Broadcast Mix",
+        "38. PA System - Line Array + Subs (Stadium FOH)",
+        "39. PA System - JBL Wedge Stage Re-Mic (Club)",
+        "40. Aux 100% Wet - Concert Hall Reverb Bus"
+    };
+
+    presetEntries.clear();
+    presetBox.clear (juce::dontSendNotification);
+
+    presetBox.addSectionHeading ("FACTORY (40)");
+    for (int i = 0; i < factoryNames.size(); ++i)
+    {
+        const int id = i + 1;
+        presetBox.addItem (factoryNames[i], id);
+        PresetEntry e;
+        e.menuId      = id;
+        e.isFactory   = true;
+        e.factoryIdx  = i;
+        e.bankName    = "Factory";
+        e.displayName = factoryNames[i];
+        presetEntries.push_back (e);
+    }
+
+    int nextId = 100;
+    const auto rootDir = ShangriLiveStudioProcessor::getPresetsRootFolder();
+    if (rootDir.isDirectory())
+    {
+        juce::Array<juce::File> rootFiles;
+        rootDir.findChildFiles (rootFiles, juce::File::findFiles, false, "*.shpreset;*.xml");
+        rootFiles.sort();
+        if (! rootFiles.isEmpty())
+        {
+            presetBox.addSeparator();
+            presetBox.addSectionHeading ("CUSTOM");
+            for (const auto& f : rootFiles)
+            {
+                const int id = nextId++;
+                const auto name = f.getFileNameWithoutExtension();
+                presetBox.addItem (name, id);
+                PresetEntry e;
+                e.menuId      = id;
+                e.isFactory   = false;
+                e.bankName    = "Custom";
+                e.displayName = name;
+                e.file        = f;
+                presetEntries.push_back (e);
+            }
+        }
+
+        juce::Array<juce::File> bankDirs;
+        rootDir.findChildFiles (bankDirs, juce::File::findDirectories, false);
+        bankDirs.sort();
+
+        std::vector<juce::File> orderedDirs;
+        for (const auto& d : bankDirs)
+            if (d.getFileName().equalsIgnoreCase ("User"))
+                orderedDirs.push_back (d);
+        for (const auto& d : bankDirs)
+            if (! d.getFileName().equalsIgnoreCase ("User"))
+                orderedDirs.push_back (d);
+
+        for (const auto& dir : orderedDirs)
+        {
+            juce::Array<juce::File> files;
+            dir.findChildFiles (files, juce::File::findFiles, false, "*.shpreset;*.xml");
+            files.sort();
+            if (files.isEmpty()) continue;
+
+            presetBox.addSeparator();
+            presetBox.addSectionHeading (dir.getFileName().toUpperCase());
+            for (const auto& f : files)
+            {
+                const int id = nextId++;
+                const auto name = f.getFileNameWithoutExtension();
+                presetBox.addItem ("[" + dir.getFileName() + "] " + name, id);
+                PresetEntry e;
+                e.menuId      = id;
+                e.isFactory   = false;
+                e.bankName    = dir.getFileName();
+                e.displayName = name;
+                e.file        = f;
+                presetEntries.push_back (e);
+            }
+        }
+    }
+
+    int targetMenuId = 1;
+    bool matched = false;
+    if (selectPathOrEmpty.isNotEmpty())
+    {
+        for (const auto& e : presetEntries)
+        {
+            if (! e.isFactory && e.file.getFullPathName() == selectPathOrEmpty)
+            {
+                targetMenuId = e.menuId;
+                matched = true;
+                break;
+            }
+        }
+    }
+    if (! matched && selectFactoryIdx >= 0 && selectFactoryIdx < factoryNames.size())
+        targetMenuId = selectFactoryIdx + 1;
+
+    activePresetMenuId = targetMenuId;
+    presetBox.setSelectedId (targetMenuId, juce::dontSendNotification);
+}
+
+void ShangriLiveStudioEditor::selectPresetByMenuId (int menuId)
+{
+    for (const auto& e : presetEntries)
+    {
+        if (e.menuId != menuId) continue;
+
+        activePresetMenuId = menuId;
+        if (e.isFactory)
+        {
+            audioProcessor.apvts.state.setProperty ("currentPreset", e.factoryIdx, nullptr);
+            audioProcessor.apvts.state.removeProperty ("currentPresetPath", nullptr);
+            applyFactoryPreset (e.factoryIdx);
+        }
+        else if (e.file.existsAsFile())
+        {
+            if (audioProcessor.loadPresetFromFile (e.file, ioLockBtn.getToggleState()))
+            {
+                lastStateRevision = audioProcessor.getStateRevision();
+                const int finalSrc = pSource != nullptr ? static_cast<int> (pSource->load (std::memory_order_relaxed)) : 0;
+                updateMonitorBoxForSource (finalSrc);
+                const int finalCh = pChamberType != nullptr ? static_cast<int> (pChamberType->load (std::memory_order_relaxed)) : 1;
+                updateChamberDecayFormatting (finalCh);
+                updateMotionModeUI   (pMotionMode   != nullptr ? static_cast<int> (pMotionMode->load (std::memory_order_relaxed))   : 0);
+                updateMotionMirrorUI (pMotionMirror != nullptr ? static_cast<int> (pMotionMirror->load (std::memory_order_relaxed)) : 1);
+                updateUndoRedoButtonsUI();
+                motionPad.repaint();
+                roomPad.repaint();
+            }
+        }
+        return;
+    }
+}
+
+void ShangriLiveStudioEditor::stepPreset (int delta)
+{
+    if (presetEntries.empty()) return;
+    int curPos = 0;
+    for (size_t i = 0; i < presetEntries.size(); ++i)
+    {
+        if (presetEntries[i].menuId == activePresetMenuId)
+        {
+            curPos = static_cast<int> (i);
+            break;
+        }
+    }
+    const int n = static_cast<int> (presetEntries.size());
+    const int nextPos = (curPos + delta + n) % n;
+    const int nextId = presetEntries[static_cast<size_t> (nextPos)].menuId;
+    presetBox.setSelectedId (nextId, juce::sendNotificationSync);
+}
+
+void ShangriLiveStudioEditor::showPresetPackMenu()
+{
+    bool canDeleteCurrent = false;
+    juce::File currentUserFile;
+    for (const auto& e : presetEntries)
+    {
+        if (e.menuId == activePresetMenuId && ! e.isFactory && e.file.existsAsFile())
+        {
+            canDeleteCurrent = true;
+            currentUserFile = e.file;
+            break;
+        }
+    }
+
+    juce::PopupMenu menu;
+    menu.addItem (1, "Save Preset As (.shpreset)...");
+    menu.addItem (2, "Import Preset Pack (.zip / .shpreset)...");
+    menu.addSeparator();
+    menu.addItem (3, "Delete Current User Preset", canDeleteCurrent);
+    menu.addItem (4, "Refresh Banks");
+    menu.addItem (5, "Open Presets Folder in Finder");
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetMenuBtn),
+                        [this, currentUserFile] (int result)
+    {
+        if (result == 1)      openSavePresetDialog();
+        else if (result == 2) openImportPackDialog();
+        else if (result == 3 && currentUserFile.existsAsFile())
+        {
+            currentUserFile.moveToTrash();
+            audioProcessor.apvts.state.removeProperty ("currentPresetPath", nullptr);
+            rebuildPresetMenu ({}, static_cast<int> (audioProcessor.apvts.state.getProperty ("currentPreset", 0)));
+        }
+        else if (result == 4)
+        {
+            rebuildPresetMenu (audioProcessor.apvts.state.getProperty ("currentPresetPath").toString(),
+                               static_cast<int> (audioProcessor.apvts.state.getProperty ("currentPreset", 0)));
+        }
+        else if (result == 5)
+        {
+            auto dir = ShangriLiveStudioProcessor::getPresetsRootFolder().getChildFile ("User");
+            dir.createDirectory();
+            dir.getParentDirectory().revealToUser();
+        }
+    });
+}
+
+void ShangriLiveStudioEditor::openSavePresetDialog()
+{
+    auto userDir = ShangriLiveStudioProcessor::getPresetsRootFolder().getChildFile ("User");
+    userDir.createDirectory();
+    auto defaultFile = userDir.getChildFile ("My Shangri-Live Preset.shpreset");
+
+    fileChooser = std::make_unique<juce::FileChooser> ("Save Shangri-Live Studio Preset (.shpreset)", defaultFile, "*.shpreset");
+    auto flags = juce::FileBrowserComponent::saveMode
+               | juce::FileBrowserComponent::canSelectFiles
+               | juce::FileBrowserComponent::warnAboutOverwriting;
+
+    fileChooser->launchAsync (flags, [this] (const juce::FileChooser& fc)
+    {
+        auto target = fc.getResult();
+        if (target == juce::File()) return;
+        if (! target.hasFileExtension (".shpreset"))
+            target = target.withFileExtension (".shpreset");
+
+        if (audioProcessor.savePresetToFile (target))
+        {
+            audioProcessor.apvts.state.setProperty ("currentPresetPath", target.getFullPathName(), nullptr);
+            rebuildPresetMenu (target.getFullPathName(), -1);
+        }
+    });
+}
+
+void ShangriLiveStudioEditor::openImportPackDialog()
+{
+    fileChooser = std::make_unique<juce::FileChooser> ("Import Preset Pack (.zip or .shpreset)", juce::File{}, "*.zip;*.shpreset");
+    auto flags = juce::FileBrowserComponent::openMode
+               | juce::FileBrowserComponent::canSelectFiles
+               | juce::FileBrowserComponent::canSelectMultipleItems;
+
+    fileChooser->launchAsync (flags, [this] (const juce::FileChooser& fc)
+    {
+        const auto results = fc.getResults();
+        if (results.isEmpty()) return;
+
+        auto rootDir = ShangriLiveStudioProcessor::getPresetsRootFolder();
+        rootDir.createDirectory();
+        juce::String firstImportedPath;
+
+        for (const auto& f : results)
+        {
+            if (! f.existsAsFile()) continue;
+
+            if (f.hasFileExtension (".zip"))
+            {
+                juce::ZipFile zip (f);
+                auto bankDir = rootDir.getChildFile (f.getFileNameWithoutExtension());
+                bankDir.createDirectory();
+
+                for (int i = 0; i < zip.getNumEntries(); ++i)
+                {
+                    if (const auto* entry = zip.getEntry (i))
+                    {
+                        if (entry->isSymbolicLink || entry->filename.endsWithChar ('/')) continue;
+                        if (entry->filename.contains ("__MACOSX") || entry->filename.startsWithChar ('.')) continue;
+
+                        const juce::String rawName  = entry->filename.replaceCharacter ('\\', '/');
+                        const juce::String safeName = rawName.fromLastOccurrenceOf ("/", false, false);
+                        if (safeName.isEmpty() || safeName.startsWithChar ('.')) continue;
+                        if (! safeName.endsWithIgnoreCase (".shpreset") && ! safeName.endsWithIgnoreCase (".xml"))
+                            continue;
+
+                        auto destFile = bankDir.getChildFile (safeName);
+                        if (auto stream = std::unique_ptr<juce::InputStream> (zip.createStreamForEntry (i)))
+                        {
+                            destFile.deleteFile();
+                            if (auto out = destFile.createOutputStream())
+                            {
+                                out->writeFromInputStream (*stream, -1);
+                                out->flush();
+                                if (firstImportedPath.isEmpty())
+                                    firstImportedPath = destFile.getFullPathName();
+                            }
+                        }
+                    }
+                }
+            }
+            else if (f.hasFileExtension (".shpreset") || f.hasFileExtension (".xml"))
+            {
+                auto userDir = rootDir.getChildFile ("User");
+                userDir.createDirectory();
+                auto destFile = userDir.getChildFile (f.getFileName());
+                if (f.copyFileTo (destFile) && firstImportedPath.isEmpty())
+                    firstImportedPath = destFile.getFullPathName();
+            }
+        }
+
+        rebuildPresetMenu (firstImportedPath.isNotEmpty()
+                               ? firstImportedPath
+                               : audioProcessor.apvts.state.getProperty ("currentPresetPath").toString(),
+                           static_cast<int> (audioProcessor.apvts.state.getProperty ("currentPreset", 0)));
+    });
+}
+
+void ShangriLiveStudioEditor::updateAbButtonsUI()
+{
+    lastAbSlotUi = audioProcessor.getActiveAbSlot();
+    abABtn.setToggleState (lastAbSlotUi == 0, juce::dontSendNotification);
+    abBBtn.setToggleState (lastAbSlotUi == 1, juce::dontSendNotification);
+    abCopyBtn.setButtonText (lastAbSlotUi == 0 ? "A>B" : "B>A");
+}
+
+void ShangriLiveStudioEditor::updateUndoRedoButtonsUI()
+{
+    lastCanUndo = audioProcessor.canUndo();
+    lastCanRedo = audioProcessor.canRedo();
+    undoBtn.setEnabled (lastCanUndo);
+    redoBtn.setEnabled (lastCanRedo);
+    undoBtn.repaint();
+    redoBtn.repaint();
+}
+
+void ShangriLiveStudioEditor::updateChamberDecayFormatting (int chamberIdx)
+{
+    lastChamberTypeIdx = std::clamp (chamberIdx, 0, 4);
+    static constexpr std::array<float, 4> naturalRt60 { 1.9f, 3.8f, 5.6f, 3.4f };
+
+    if (lastChamberTypeIdx == 4)
+    {
+        chDecayLbl.setText ("DECAY (IR)", juce::dontSendNotification);
+        chDecaySlider.textFromValueFunction = [] (double val)
+        {
+            return juce::String (static_cast<int> (std::round (val * 100.0))) + "%";
+        };
+    }
+    else
+    {
+        const float maxSec = naturalRt60[static_cast<size_t> (lastChamberTypeIdx)];
+        const float minSec = maxSec * 0.15f;
+        chDecayLbl.setText ("DECAY (" + juce::String (minSec, 1) + "-" + juce::String (maxSec, 1) + "s)",
+                            juce::dontSendNotification);
+        chDecaySlider.textFromValueFunction = [maxSec] (double val)
+        {
+            const float sec = static_cast<float> (val) * maxSec;
+            return juce::String (sec, sec < 1.0f ? 2 : 1) + " s";
+        };
+    }
+    chDecaySlider.updateText();
 }
 
 void ShangriLiveStudioEditor::openIRFileChooser()
@@ -5016,11 +5503,21 @@ void ShangriLiveStudioEditor::layoutControls()
     vuMeter.setBounds       (812, 6,  312, 56);
     vuModeBtn.setBounds     (1134, 20, 94, 26);
 
-    presetLbl.setBounds     (32,  73, 58,  22);
-    presetBox.setBounds     (92,  73, 250, 22);
-    snapCenterBtn.setBounds (362, 73, 106, 22);
-    link34Btn.setBounds     (476, 73, 86,  22);
-    centerSelBtn.setBounds  (570, 73, 92,  22);
+    presetLbl.setBounds     (26,  73, 48,  22);
+    prevPresetBtn.setBounds (76,  73, 22,  22);
+    presetBox.setBounds     (100, 73, 216, 22);
+    nextPresetBtn.setBounds (318, 73, 22,  22);
+    presetMenuBtn.setBounds (344, 73, 44,  22);
+
+    abABtn.setBounds        (398, 73, 23,  22);
+    abBBtn.setBounds        (423, 73, 23,  22);
+    abCopyBtn.setBounds     (448, 73, 32,  22);
+    undoBtn.setBounds       (486, 73, 23,  22);
+    redoBtn.setBounds       (511, 73, 23,  22);
+
+    snapCenterBtn.setBounds (550, 73, 104, 22);
+    link34Btn.setBounds     (660, 73, 82,  22);
+    centerSelBtn.setBounds  (748, 73, 92,  22);
     hqModeBtn.setBounds     (896, 73, 132, 22);
     tipsBtn.setBounds       (1038, 73, 74,  22);
     expandStageBtn.setBounds(1120, 73, 110, 22);
@@ -5041,7 +5538,7 @@ void ShangriLiveStudioEditor::layoutControls()
         &compOnBtn, &compLbl, &compBox, &compScLinkBtn, &compScFiltBtn,
         &compThreshLbl, &compThreshSlider, &compMixLbl, &compMixSlider,
         &parCompOnBtn, &parAmtLbl, &parAmtSlider, &parRouteLbl, &parRouteBox,
-        &outGainLbl, &outGainSlider
+        &outGainLbl, &outGainSlider, &monoCheckBtn, &ioLockBtn
     })
     {
         c->setVisible (showRacks);
@@ -5121,7 +5618,7 @@ void ShangriLiveStudioEditor::layoutControls()
     chamberLbl.setBounds   (972,  144, 160, 13); chamberBox.setBounds (972, 164, 252, 24);
     loadIRBtn.setBounds    (972,  196, 114, 24); irNameLbl.setBounds  (1092, 196, 132, 24);
     chMixLbl.setBounds     (990,  244, 96,  13); chMixSlider.setBounds   (998,  259, 80, 86);
-    chDecayLbl.setBounds   (1110, 244, 96,  13); chDecaySlider.setBounds (1118, 259, 80, 86);
+    chDecayLbl.setBounds   (1102, 244, 112, 13); chDecaySlider.setBounds (1118, 259, 80, 86);
     chPreLbl.setBounds     (990,  384, 96,  13); chPreSlider.setBounds   (998,  399, 80, 86);
     chWidthLbl.setBounds   (1110, 384, 96,  13); chWidthSlider.setBounds (1118, 399, 80, 86);
 
@@ -5168,5 +5665,7 @@ void ShangriLiveStudioEditor::layoutControls()
     parAmtLbl.setBounds     (958, 624, 88,  12); parAmtSlider.setBounds (966, 637, 72, 78);
     parRouteLbl.setBounds   (934, 722, 136, 12); parRouteBox.setBounds  (934, 735, 136, 21);
 
-    outGainLbl.setBounds    (1124, 636, 88, 13); outGainSlider.setBounds (1130, 650, 76, 94);
+    outGainLbl.setBounds    (1124, 598, 88,  13); outGainSlider.setBounds (1130, 612, 76, 88);
+    monoCheckBtn.setBounds  (1114, 710, 108, 22);
+    ioLockBtn.setBounds     (1114, 738, 108, 22);
 }
