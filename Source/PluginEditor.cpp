@@ -3532,7 +3532,13 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
 {
     setOpaque (true);
     setLookAndFeel (&metalLAF);
-    setSize (1260, 790);
+    canvasRoot.onPaint = [this] (juce::Graphics& g)
+    {
+        const auto& bgImg = assets->getOrCreateEditorBg (1260, 790, stageExpanded);
+        g.drawImage (bgImg, juce::Rectangle<float> (0.0f, 0.0f, 1260.0f, 790.0f), juce::RectanglePlacement::stretchToFit);
+    };
+    canvasRoot.setBounds (0, 0, 1260, 790);
+    addAndMakeVisible (canvasRoot);
 
     pMode       = audioProcessor.apvts.getRawParameterValue ("mode");
     pSource     = audioProcessor.apvts.getRawParameterValue ("source");
@@ -3551,15 +3557,15 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     pMotionMirror = audioProcessor.apvts.getRawParameterValue ("motionMirror");
     pMotionSync   = audioProcessor.apvts.getRawParameterValue ("motionSync");
 
-    addAndMakeVisible (vuMeter);
-    addAndMakeVisible (roomPad);
+    canvasRoot.addAndMakeVisible (vuMeter);
+    canvasRoot.addAndMakeVisible (roomPad);
 
     roomPad.onSelectedStandChanged = [this] (int selIdx) { updateSelectedStandButtonsUI (selIdx); };
 
     presetLbl.setText ("PRESETS", juce::dontSendNotification);
     presetLbl.setColour (juce::Label::textColourId, juce::Colour (0xff64c2f5));
     presetLbl.setFont (juce::Font (juce::FontOptions (9.6f).withStyle ("Bold")));
-    addAndMakeVisible (presetLbl);
+    canvasRoot.addAndMakeVisible (presetLbl);
 
     presetBox.addItemList ({
         "01. Vocal - Stadium Rock Lead (Slap + Throw)",
@@ -3611,7 +3617,7 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
         audioProcessor.apvts.state.setProperty ("currentPreset", idx, nullptr);
         applyFactoryPreset (idx);
     };
-    addAndMakeVisible (presetBox);
+    canvasRoot.addAndMakeVisible (presetBox);
 
     const bool savedSnap = static_cast<bool> (audioProcessor.apvts.state.getProperty ("snapCenter", true));
     snapCenterBtn.setToggleState (savedSnap, juce::dontSendNotification);
@@ -3622,7 +3628,7 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
         roomPad.setSnapToCenter (st);
         audioProcessor.apvts.state.setProperty ("snapCenter", st, nullptr);
     };
-    addAndMakeVisible (snapCenterBtn);
+    canvasRoot.addAndMakeVisible (snapCenterBtn);
 
     const bool savedLink = static_cast<bool> (audioProcessor.apvts.state.getProperty ("link34", true));
     link34Btn.setToggleState (savedLink, juce::dontSendNotification);
@@ -3634,27 +3640,27 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
         audioProcessor.apvts.state.setProperty ("link34", st, nullptr);
         updateEqSlotHeaderUI();
     };
-    addAndMakeVisible (link34Btn);
+    canvasRoot.addAndMakeVisible (link34Btn);
 
     centerSelBtn.onClick = [this] { roomPad.centerStand (roomPad.getSelectedStand()); };
-    addAndMakeVisible (centerSelBtn);
+    canvasRoot.addAndMakeVisible (centerSelBtn);
 
     hqModeBtn.onClick = [this] { updateHqModeButtonText(); };
-    addAndMakeVisible (hqModeBtn);
+    canvasRoot.addAndMakeVisible (hqModeBtn);
 
     tipsBtn.setClickingTogglesState (true);
     tipsBtn.onClick = [this] { roomPad.setShowTipsOverlay (tipsBtn.getToggleState()); };
-    addAndMakeVisible (tipsBtn);
+    canvasRoot.addAndMakeVisible (tipsBtn);
 
     expandStageBtn.setClickingTogglesState (true);
     expandStageBtn.onClick = [this]
     {
         stageExpanded = expandStageBtn.getToggleState();
         expandStageBtn.setButtonText (stageExpanded ? "SHOW RACKS" : "EXPAND STAGE");
-        resized();
-        repaint();
+        layoutControls();
+        canvasRoot.repaint();
     };
-    addAndMakeVisible (expandStageBtn);
+    canvasRoot.addAndMakeVisible (expandStageBtn);
 
     // Solo Multiple + Solo al unisono cuando LINK 3+4 esta activo
     auto setupSolo = [this] (juce::TextButton& b, int idx)
@@ -3677,32 +3683,32 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
             updateSoloButtonsUI();
             roomPad.repaint();
         };
-        addAndMakeVisible (b);
+        canvasRoot.addAndMakeVisible (b);
     };
     setupSolo (solo1Btn, 0);
     setupSolo (solo2Btn, 1);
     setupSolo (solo3Btn, 2);
     setupSolo (solo4Btn, 3);
 
-    addAndMakeVisible (phaseAlignBtn);
-    addAndMakeVisible (phaseInvBtn);
-    addAndMakeVisible (liveFxBtn);
+    canvasRoot.addAndMakeVisible (phaseAlignBtn);
+    canvasRoot.addAndMakeVisible (phaseInvBtn);
+    canvasRoot.addAndMakeVisible (liveFxBtn);
     roomOnBtn.getProperties().set ("mintAccent", true);
-    addAndMakeVisible (roomDeMudBtn);
-    addAndMakeVisible (mainStereoBtn);
-    addAndMakeVisible (roomOnBtn);
-    addAndMakeVisible (chamberOnBtn);
-    addAndMakeVisible (eqOnBtn);
-    addAndMakeVisible (compOnBtn);
-    addAndMakeVisible (compScLinkBtn);
-    addAndMakeVisible (compScFiltBtn);
-    addAndMakeVisible (parCompOnBtn);
+    canvasRoot.addAndMakeVisible (roomDeMudBtn);
+    canvasRoot.addAndMakeVisible (mainStereoBtn);
+    canvasRoot.addAndMakeVisible (roomOnBtn);
+    canvasRoot.addAndMakeVisible (chamberOnBtn);
+    canvasRoot.addAndMakeVisible (eqOnBtn);
+    canvasRoot.addAndMakeVisible (compOnBtn);
+    canvasRoot.addAndMakeVisible (compScLinkBtn);
+    canvasRoot.addAndMakeVisible (compScFiltBtn);
+    canvasRoot.addAndMakeVisible (parCompOnBtn);
 
     // Pestanas panel derecho (intercambio visual limpio sin apagar audio!)
     chambersTabBtn.onClick = [this] { setRightPanelTab (0); };
     motionTabBtn.onClick   = [this] { setRightPanelTab (1); };
-    addAndMakeVisible (chambersTabBtn);
-    addAndMakeVisible (motionTabBtn);
+    canvasRoot.addAndMakeVisible (chambersTabBtn);
+    canvasRoot.addAndMakeVisible (motionTabBtn);
 
     // Controles 360° MOTION con teclas oscuras hardware FOH + micro-LED menta
     motionOnBtn.getProperties().set ("mintAccent", true);
@@ -3751,19 +3757,19 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     {
         mb->setClickingTogglesState (true);
         styleKeycapBtn (*mb);
-        addAndMakeVisible (*mb);
+        canvasRoot.addAndMakeVisible (*mb);
     }
-    addAndMakeVisible (motionOnBtn);
-    addAndMakeVisible (motionModeBtn);
-    addAndMakeVisible (motionMirrorBtn);
-    addAndMakeVisible (motionPad);
-    addAndMakeVisible (motionShapeSelector);
-    addAndMakeVisible (motionRevBtn);
-    addAndMakeVisible (motionRetrigBtn);
-    addAndMakeVisible (motionSyncBtn);
+    canvasRoot.addAndMakeVisible (motionOnBtn);
+    canvasRoot.addAndMakeVisible (motionModeBtn);
+    canvasRoot.addAndMakeVisible (motionMirrorBtn);
+    canvasRoot.addAndMakeVisible (motionPad);
+    canvasRoot.addAndMakeVisible (motionShapeSelector);
+    canvasRoot.addAndMakeVisible (motionRevBtn);
+    canvasRoot.addAndMakeVisible (motionRetrigBtn);
+    canvasRoot.addAndMakeVisible (motionSyncBtn);
 
     motionRateBox.addItemList ({ "16 Bars", "8 Bars", "4 Bars", "2 Bars", "1 Bar", "1/2", "1/4", "1/8" }, 1);
-    addAndMakeVisible (motionRateBox);
+    canvasRoot.addAndMakeVisible (motionRateBox);
 
     setupKnob (motionDepthXSlider, motionDepthXLbl, "DEPTH X", LiveKnobStyle::MotionMint, 360);
     setupKnob (motionDepthYSlider, motionDepthYLbl, "DEPTH Y", LiveKnobStyle::MotionMint, 360);
@@ -3775,17 +3781,17 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
         vuMeter.setShowGainReduction (next);
         vuModeBtn.setButtonText (next ? "VU: GR" : "VU: OUT");
     };
-    addAndMakeVisible (vuModeBtn);
+    canvasRoot.addAndMakeVisible (vuModeBtn);
 
     loadIRBtn.onClick = [this] { openIRFileChooser(); };
-    addAndMakeVisible (loadIRBtn);
+    canvasRoot.addAndMakeVisible (loadIRBtn);
 
     lastIrName = audioProcessor.getLoadedIRName();
     irNameLbl.setText (lastIrName, juce::dontSendNotification);
     irNameLbl.setJustificationType (juce::Justification::centredLeft);
     irNameLbl.setColour (juce::Label::textColourId, juce::Colour (0xff9eb2c7));
     irNameLbl.setFont (juce::Font (juce::FontOptions (9.5f)));
-    addAndMakeVisible (irNameLbl);
+    canvasRoot.addAndMakeVisible (irNameLbl);
 
     setupCombo (modeBox,       { "Reverb", "Live Stage" }, modeLbl, "MODE");
     setupCombo (chainBox,      { "EQ-Comp -> Stage / FX", "Comp-EQ -> Stage / FX", "Stage -> EQ-Comp -> FX", "Stage -> Comp-EQ -> FX", "Stage / FX -> Comp-EQ" }, chainLbl, "ROUTING");
@@ -3805,14 +3811,14 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     eqSlotMic2Btn.onClick = [this] { setActiveEqSlot (1); };
     eqSlotMic3Btn.onClick = [this] { setActiveEqSlot (2); };
     eqSlotMic4Btn.onClick = [this] { setActiveEqSlot (3); };
-    addAndMakeVisible (eqSlotMainBtn);
-    addAndMakeVisible (eqSlotMic2Btn);
-    addAndMakeVisible (eqSlotMic3Btn);
-    addAndMakeVisible (eqSlotMic4Btn);
+    canvasRoot.addAndMakeVisible (eqSlotMainBtn);
+    canvasRoot.addAndMakeVisible (eqSlotMic2Btn);
+    canvasRoot.addAndMakeVisible (eqSlotMic3Btn);
+    canvasRoot.addAndMakeVisible (eqSlotMic4Btn);
 
     eqSlotInfoLbl.setJustificationType (juce::Justification::centredRight);
     eqSlotInfoLbl.setFont (juce::Font (juce::FontOptions (8.7f).withStyle ("Bold")));
-    addAndMakeVisible (eqSlotInfoLbl);
+    canvasRoot.addAndMakeVisible (eqSlotInfoLbl);
 
     eqOnBtn.onClick = [this]
     {
@@ -3863,10 +3869,10 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
             mirrorEqParamIfLinked ("HighFreq", static_cast<float> (idx));
     };
 
-    addAndMakeVisible (eqHpfKnob);
-    addAndMakeVisible (eqLowDualKnob);
-    addAndMakeVisible (eqMidDualKnob);
-    addAndMakeVisible (eqHighDualKnob);
+    canvasRoot.addAndMakeVisible (eqHpfKnob);
+    canvasRoot.addAndMakeVisible (eqLowDualKnob);
+    canvasRoot.addAndMakeVisible (eqMidDualKnob);
+    canvasRoot.addAndMakeVisible (eqHighDualKnob);
 
     setupKnob (liveFxTimeSlider, liveFxTimeLbl, "SLAP (ms)", LiveKnobStyle::MotionMint, 360);
     setupKnob (liveFxMixSlider,  liveFxMixLbl,  "FX BLEND",  LiveKnobStyle::MotionMint, 360);
@@ -4054,12 +4060,24 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     updateModeVisuals          (pMode != nullptr ? static_cast<int> (pMode->load (std::memory_order_relaxed)) : 1);
     setRightPanelTab           ((pMotionOn != nullptr && pMotionOn->load (std::memory_order_relaxed) >= 0.5f) ? 1 : 0);
     lastStateRevision = audioProcessor.getStateRevision();
+    layoutControls();
+
+    const float savedScale = std::clamp (static_cast<float> (audioProcessor.apvts.state.getProperty ("uiScale", 1.0)), 0.75f, 1.35f);
+    lastSavedUiScale = savedScale;
+    setResizable (true, true);
+    setResizeLimits (945, 593, 1701, 1066);
+    if (auto* c = getConstrainer())
+        c->setFixedAspectRatio (1260.0 / 790.0);
+    setSize (static_cast<int> (std::round (1260.0f * savedScale)),
+             static_cast<int> (std::round (790.0f * savedScale)));
+
     startTimerHz (12);
 }
 
 ShangriLiveStudioEditor::~ShangriLiveStudioEditor()
 {
     endLinkedShotgunGesture();
+    canvasRoot.removeAllChildren();
     setLookAndFeel (nullptr);
 }
 
@@ -4315,8 +4333,8 @@ void ShangriLiveStudioEditor::setRightPanelTab (int tabIdx)
     rightPanelTab = std::clamp (tabIdx, 0, 1);
     chambersTabBtn.setSelected (rightPanelTab == 0);
     motionTabBtn.setSelected   (rightPanelTab == 1);
-    resized();
-    repaint();
+    layoutControls();
+    canvasRoot.repaint();
 }
 
 void ShangriLiveStudioEditor::updateModeVisuals (int modeIdx)
@@ -4922,7 +4940,7 @@ void ShangriLiveStudioEditor::setupKnob (juce::Slider& slider, juce::Label& labe
     slider.getProperties().set ("knobStyle", static_cast<int> (style));
     slider.setColour (juce::Slider::textBoxTextColourId, juce::Colour (0xffd2deeb));
     slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-    addAndMakeVisible (slider);
+    canvasRoot.addAndMakeVisible (slider);
 
     label.setText (text, juce::dontSendNotification);
     label.setJustificationType (juce::Justification::centred);
@@ -4932,7 +4950,7 @@ void ShangriLiveStudioEditor::setupKnob (juce::Slider& slider, juce::Label& labe
                                                                        : juce::Colour (0xff8fd4ff);
     label.setColour (juce::Label::textColourId, lblCol);
     label.setFont (juce::Font (juce::FontOptions (8.8f).withStyle ("Bold")));
-    addAndMakeVisible (label);
+    canvasRoot.addAndMakeVisible (label);
 }
 
 void ShangriLiveStudioEditor::setupStandKnob (juce::Slider& slider, juce::TextButton& selectBtn, const juce::String& text, int standIdx)
@@ -4945,7 +4963,7 @@ void ShangriLiveStudioEditor::setupStandKnob (juce::Slider& slider, juce::TextBu
     slider.setColour (juce::Slider::textBoxTextColourId, juce::Colour (0xffd2deeb));
     slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     slider.onDragStart = [this, standIdx] { roomPad.setSelectedStand (standIdx); };
-    addAndMakeVisible (slider);
+    canvasRoot.addAndMakeVisible (slider);
 
     selectBtn.setButtonText (text);
     selectBtn.setClickingTogglesState (false);
@@ -4953,28 +4971,43 @@ void ShangriLiveStudioEditor::setupStandKnob (juce::Slider& slider, juce::TextBu
     selectBtn.setColour (juce::TextButton::textColourOnId,  juce::Colour (0xffe8fff8));
     selectBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff9eb4cc));
     selectBtn.onClick = [this, standIdx] { roomPad.setSelectedStand (standIdx); };
-    addAndMakeVisible (selectBtn);
+    canvasRoot.addAndMakeVisible (selectBtn);
 }
 
 void ShangriLiveStudioEditor::setupCombo (juce::ComboBox& box, const juce::StringArray& items, juce::Label& label, const juce::String& text)
 {
     box.addItemList (items, 1);
-    addAndMakeVisible (box);
+    canvasRoot.addAndMakeVisible (box);
 
     label.setText (text, juce::dontSendNotification);
     label.setJustificationType (juce::Justification::centredLeft);
     label.setColour (juce::Label::textColourId, juce::Colour (0xffa8b8c9));
     label.setFont (juce::Font (juce::FontOptions (8.9f).withStyle ("Bold")));
-    addAndMakeVisible (label);
+    canvasRoot.addAndMakeVisible (label);
 }
 
 void ShangriLiveStudioEditor::paint (juce::Graphics& g)
 {
-    const auto& bgImg = assets->getOrCreateEditorBg (getWidth(), getHeight(), stageExpanded);
-    g.drawImage (bgImg, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
+    g.fillAll (juce::Colour (0xff0d1117));
 }
 
 void ShangriLiveStudioEditor::resized()
+{
+    const float scaleX = static_cast<float> (getWidth())  / 1260.0f;
+    const float scaleY = static_cast<float> (getHeight()) / 790.0f;
+    const float scale  = std::clamp (std::min (scaleX, scaleY), 0.75f, 1.35f);
+    const float offX   = std::max (0.0f, (static_cast<float> (getWidth())  - 1260.0f * scale) * 0.5f);
+    const float offY   = std::max (0.0f, (static_cast<float> (getHeight()) - 790.0f  * scale) * 0.5f);
+    canvasRoot.setTransform (juce::AffineTransform::scale (scale).translated (offX, offY));
+
+    if (std::abs (scale - lastSavedUiScale) > 0.005f)
+    {
+        lastSavedUiScale = scale;
+        audioProcessor.apvts.state.setProperty ("uiScale", static_cast<double> (scale), nullptr);
+    }
+}
+
+void ShangriLiveStudioEditor::layoutControls()
 {
     modeLbl.setBounds       (390, 10, 96, 13);  modeBox.setBounds       (390, 25, 100, 25);
     chainLbl.setBounds      (500, 10, 165, 13); chainBox.setBounds      (500, 25, 176, 25);
