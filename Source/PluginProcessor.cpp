@@ -5,7 +5,7 @@ ShangriLiveStudioProcessor::ShangriLiveStudioProcessor()
     : AudioProcessor (BusesProperties()
         .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
         .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "Parameters", createParameterLayout())
+      apvts (*this, &undoManager, "Parameters", createParameterLayout())
 {
     pMode            = apvts.getRawParameterValue ("mode");
     pChainOrder      = apvts.getRawParameterValue ("chainOrder");
@@ -200,7 +200,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
         "walls", "Acoustics", juce::StringArray { "Crowd Damped", "Live / Empty" }, 1));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "eqTubeModel", "Console Preamp", juce::StringArray {
-            "Neve Class-A", "Pultec 12AX7", "API 2520", "SSL Clean"
+            "El British 73 (Class-A)", "El Gringo NY (Tube)", "El Gringo 55 (Punch)", "El Pulcro (Clean)"
         }, 0));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("consoleDrive", "Console Drive", 0.0f, 1.0f, 0.20f));
 
@@ -236,7 +236,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
     p.push_back (std::make_unique<juce::AudioParameterBool> ("eqOn", "EQ Power", true));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "eqType", "EQ Model", juce::StringArray {
-            "Neve 1073 (British)", "Pultec EQP-1A (Tube)", "API 550A (Punch)", "SSL 4000E (Clean)"
+            "El British 73 (Warm)", "El Gringo NY (Tube)", "El Gringo 55 (Punch)", "El Pulcro (Clean)"
         }, 0));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("eqHpf", "HPF (Hz)", 20.0f, 300.0f, 20.0f));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
@@ -257,7 +257,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
         p.push_back (std::make_unique<juce::AudioParameterBool> (pfx + "On", lbl + "Power", false));
         p.push_back (std::make_unique<juce::AudioParameterChoice> (
             pfx + "Type", lbl + "Model", juce::StringArray {
-                "Neve 1073 (British)", "Pultec EQP-1A (Tube)", "API 550A (Punch)", "SSL 4000E (Clean)"
+                "El British 73 (Warm)", "El Gringo NY (Tube)", "El Gringo 55 (Punch)", "El Pulcro (Clean)"
             }, 0));
         p.push_back (std::make_unique<juce::AudioParameterFloat> (pfx + "Hpf", lbl + "HPF (Hz)", 20.0f, 300.0f, 20.0f));
         p.push_back (std::make_unique<juce::AudioParameterChoice> (
@@ -275,7 +275,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
     p.push_back (std::make_unique<juce::AudioParameterBool> ("compOn", "Compressor Power", true));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "compType", "Comp Model", juce::StringArray {
-            "1176LN (FET)", "LA-2A (Opto)", "Mastering (Tube)"
+            "El Rayo 76 (FET)", "Pasadena 2A (Opto)", "Mastering Tube"
         }, 0));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("compThresh", "Threshold (dB)", -40.0f, 0.0f, -16.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("compMix", "Comp Mix", 0.0f, 1.0f, 1.0f));
@@ -759,7 +759,16 @@ void ShangriLiveStudioProcessor::prepareToPlay (double sampleRate, int samplesPe
     updateFiltersAndChain (true);
 }
 
-void ShangriLiveStudioProcessor::releaseResources() {}
+void ShangriLiveStudioProcessor::releaseResources()
+{
+    acousticEngine.reset();
+    consoleChain.reset();
+    liveConcertFX.prepare (currentSampleRate);
+    monitorVoicing.reset();
+    cabVoicing.reset();
+    silentSamplesCount = 0;
+    isSleeping = false;
+}
 
 bool ShangriLiveStudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -1101,6 +1110,8 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     float sumSqR = 0.0f;
     float maxOutAbs = 0.0f;
 
+    const bool doMonoCheck = monoCheckAtomic.load (std::memory_order_relaxed);
+
     if (numCh == 2)
     {
         auto* dataL = buffer.getWritePointer (0);
@@ -1113,10 +1124,7 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             {
                 const float sh = softThresh + softHead * AnalogDspFast::fastTanh ((axL - softThresh) * invSoftHead);
                 xL = (xL >= 0.0f) ? sh : -sh;
-                dataL[i] = xL;
             }
-            if (axL > maxOutAbs) maxOutAbs = axL;
-            sumSqL += xL * xL;
 
             float xR = dataR[i];
             const float axR = std::abs (xR);
@@ -1124,9 +1132,23 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             {
                 const float sh = softThresh + softHead * AnalogDspFast::fastTanh ((axR - softThresh) * invSoftHead);
                 xR = (xR >= 0.0f) ? sh : -sh;
-                dataR[i] = xR;
             }
-            if (axR > maxOutAbs) maxOutAbs = axR;
+
+            if (doMonoCheck)
+            {
+                const float mono = 0.5f * (xL + xR);
+                xL = mono;
+                xR = mono;
+            }
+
+            dataL[i] = xL;
+            dataR[i] = xR;
+
+            const float oL = std::abs (xL);
+            const float oR = std::abs (xR);
+            if (oL > maxOutAbs) maxOutAbs = oL;
+            if (oR > maxOutAbs) maxOutAbs = oR;
+            sumSqL += xL * xL;
             sumSqR += xR * xR;
         }
     }
@@ -1192,33 +1214,193 @@ void ShangriLiveStudioProcessor::setStateInformation (const void* data, int size
                 acousticEngine.loadCustomImpulseResponse (irFile);
         }
 
-        const juce::String curveStr = apvts.state.getProperty ("customMotionCurve").toString();
-        if (curveStr.isNotEmpty())
-        {
-            juce::StringArray tokens;
-            tokens.addTokens (curveStr, ";", "");
-            if (tokens.size() == MotionCurveEval::CustomPoints)
-            {
-                for (int i = 0; i < MotionCurveEval::CustomPoints; ++i)
-                {
-                    const auto& pair = tokens[i];
-                    const int comma = pair.indexOfChar (',');
-                    if (comma > 0)
-                    {
-                        const float cx = std::clamp (pair.substring (0, comma).getFloatValue(), -1.0f, 1.0f);
-                        const float cy = std::clamp (pair.substring (comma + 1).getFloatValue(), -1.0f, 1.0f);
-                        customCurveX[static_cast<size_t> (i)].store (cx, std::memory_order_relaxed);
-                        customCurveY[static_cast<size_t> (i)].store (cy, std::memory_order_relaxed);
-                    }
-                }
-            }
-        }
+        restoreCustomCurveFromState();
+        monoCheckAtomic.store (static_cast<bool> (apvts.state.getProperty ("monoCheck", false)), std::memory_order_relaxed);
+        abInitialized = false;
+        undoManager.clearUndoHistory();
 
         silentSamplesCount = 0;
         isSleeping = false;
         stateRevision.fetch_add (1, std::memory_order_relaxed);
         updateFiltersAndChain (true);
     }
+}
+
+
+void ShangriLiveStudioProcessor::restoreCustomCurveFromState()
+{
+    const juce::String curveStr = apvts.state.getProperty ("customMotionCurve").toString();
+    if (curveStr.isEmpty())
+        return;
+
+    juce::StringArray tokens;
+    tokens.addTokens (curveStr, ";", "");
+    if (tokens.size() != MotionCurveEval::CustomPoints)
+        return;
+
+    for (int i = 0; i < MotionCurveEval::CustomPoints; ++i)
+    {
+        const auto& pair = tokens[i];
+        const int comma = pair.indexOfChar (',');
+        if (comma > 0)
+        {
+            const float cx = std::clamp (pair.substring (0, comma).getFloatValue(), -1.0f, 1.0f);
+            const float cy = std::clamp (pair.substring (comma + 1).getFloatValue(), -1.0f, 1.0f);
+            customCurveX[static_cast<size_t> (i)].store (cx, std::memory_order_relaxed);
+            customCurveY[static_cast<size_t> (i)].store (cy, std::memory_order_relaxed);
+        }
+    }
+}
+
+void ShangriLiveStudioProcessor::performUndo()
+{
+    if (undoManager.undo())
+    {
+        restoreCustomCurveFromState();
+        silentSamplesCount = 0;
+        isSleeping = false;
+        stateRevision.fetch_add (1, std::memory_order_relaxed);
+        updateFiltersAndChain (true);
+    }
+}
+
+void ShangriLiveStudioProcessor::performRedo()
+{
+    if (undoManager.redo())
+    {
+        restoreCustomCurveFromState();
+        silentSamplesCount = 0;
+        isSleeping = false;
+        stateRevision.fetch_add (1, std::memory_order_relaxed);
+        updateFiltersAndChain (true);
+    }
+}
+
+void ShangriLiveStudioProcessor::selectAbSlot (int slotIdx)
+{
+    const int target = (slotIdx == 1) ? 1 : 0;
+    if (! abInitialized)
+    {
+        abSlots[0] = apvts.copyState();
+        abSlots[1] = apvts.copyState();
+        abInitialized = true;
+    }
+
+    if (target == activeAbSlot)
+        return;
+
+    const auto curScale = apvts.state.getProperty ("uiScale", 1.0);
+    const auto curMono  = apvts.state.getProperty ("monoCheck", false);
+    const auto curLock  = apvts.state.getProperty ("ioLock", false);
+
+    abSlots[static_cast<size_t> (activeAbSlot)] = apvts.copyState();
+    activeAbSlot = target;
+
+    auto nextState = abSlots[static_cast<size_t> (activeAbSlot)].createCopy();
+    if (nextState.isValid())
+    {
+        nextState.setProperty ("uiScale",   curScale, nullptr);
+        nextState.setProperty ("monoCheck", curMono,  nullptr);
+        nextState.setProperty ("ioLock",    curLock,  nullptr);
+        apvts.replaceState (nextState);
+        restoreCustomCurveFromState();
+        silentSamplesCount = 0;
+        isSleeping = false;
+        stateRevision.fetch_add (1, std::memory_order_relaxed);
+        updateFiltersAndChain (true);
+    }
+}
+
+void ShangriLiveStudioProcessor::copyActiveAbToOther()
+{
+    if (! abInitialized)
+    {
+        abSlots[0] = apvts.copyState();
+        abSlots[1] = apvts.copyState();
+        abInitialized = true;
+    }
+    const int other = 1 - activeAbSlot;
+    abSlots[static_cast<size_t> (other)] = apvts.copyState();
+}
+
+juce::File ShangriLiveStudioProcessor::getPresetsRootFolder()
+{
+#if JUCE_MAC
+    auto root = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+                    .getChildFile ("Library/Audio/Presets/Ben Bocaz Audio/Shangri-Live Studio");
+#else
+    auto root = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                    .getChildFile ("Ben Bocaz Audio/Shangri-Live Studio/Presets");
+#endif
+    return root;
+}
+
+bool ShangriLiveStudioProcessor::savePresetToFile (const juce::File& file) const
+{
+    auto state = apvts.copyState();
+    state.removeProperty ("uiScale", nullptr);
+    state.removeProperty ("monoCheck", nullptr);
+    state.removeProperty ("ioLock", nullptr);
+    state.removeProperty ("currentPreset", nullptr);
+    state.removeProperty ("currentPresetPath", nullptr);
+    state.setProperty ("pluginName", "Shangri-Live Studio", nullptr);
+    state.setProperty ("presetFormatVersion", 1, nullptr);
+
+    if (auto xml = state.createXml())
+    {
+        file.getParentDirectory().createDirectory();
+        return xml->writeTo (file);
+    }
+    return false;
+}
+
+bool ShangriLiveStudioProcessor::loadPresetFromFile (const juce::File& file, bool keepIoGains)
+{
+    if (! file.existsAsFile()) return false;
+    auto xml = juce::XmlDocument::parse (file);
+    if (! xml || ! xml->hasTagName (apvts.state.getType()))
+        return false;
+
+    const float savedIn  = loadParam (pInputGain);
+    const float savedOut = loadParam (pOutputGain);
+    const auto  curScale = apvts.state.getProperty ("uiScale", 1.0);
+    const auto  curMono  = apvts.state.getProperty ("monoCheck", false);
+    const auto  curLock  = apvts.state.getProperty ("ioLock", false);
+    const auto  curSnap  = apvts.state.getProperty ("snapCenter", true);
+
+    auto nextState = juce::ValueTree::fromXml (*xml);
+    nextState.setProperty ("uiScale",   curScale, nullptr);
+    nextState.setProperty ("monoCheck", curMono,  nullptr);
+    nextState.setProperty ("ioLock",    curLock,  nullptr);
+    if (! nextState.hasProperty ("snapCenter"))
+        nextState.setProperty ("snapCenter", curSnap, nullptr);
+    nextState.setProperty ("currentPresetPath", file.getFullPathName(), nullptr);
+
+    undoManager.beginNewTransaction ("Load Preset");
+    apvts.replaceState (nextState);
+
+    if (keepIoGains)
+    {
+        if (auto* pIn = apvts.getParameter ("inputGain"))
+            pIn->setValueNotifyingHost (pIn->convertTo0to1 (savedIn));
+        if (auto* pOut = apvts.getParameter ("outputGain"))
+            pOut->setValueNotifyingHost (pOut->convertTo0to1 (savedOut));
+    }
+
+    const juce::String irPath = apvts.state.getProperty ("customIRPath").toString();
+    if (irPath.isNotEmpty())
+    {
+        const juce::File irFile (irPath);
+        if (irFile.existsAsFile())
+            acousticEngine.loadCustomImpulseResponse (irFile);
+    }
+
+    restoreCustomCurveFromState();
+    silentSamplesCount = 0;
+    isSleeping = false;
+    stateRevision.fetch_add (1, std::memory_order_relaxed);
+    updateFiltersAndChain (true);
+    return true;
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
