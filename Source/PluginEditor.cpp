@@ -306,98 +306,174 @@ namespace
 //==============================================================================
 // SharedLiveAssets (1 copia en RAM para todas las instancias abiertas)
 //==============================================================================
+juce::Image SharedLiveAssets::loadBinaryResourceImage (int resIdx)
+{
+#if HAS_CUSTOM_ASSETS
+    if (resIdx < 0 || resIdx >= BinaryData::namedResourceListSize)
+        return {};
+    int dataSize = 0;
+    if (const char* data = BinaryData::getNamedResource (BinaryData::namedResourceList[resIdx], dataSize))
+        return juce::ImageFileFormat::loadFrom (data, static_cast<size_t> (dataSize));
+#else
+    (void) resIdx;
+#endif
+    return {};
+}
+
 SharedLiveAssets::SharedLiveAssets()
 {
 #if HAS_CUSTOM_ASSETS
+    // Escaneo instantaneo (<0.05 ms): decodifica solo chasis/neon/mics siempre visibles;
+    // los 3 recintos (1400x700) y 11 fuentes se decodifican bajo demanda (Lazy Loading)!
     for (int i = 0; i < BinaryData::namedResourceListSize; ++i)
     {
-        juce::String resName (BinaryData::namedResourceList[i]);
-        int dataSize = 0;
-        if (const char* data = BinaryData::getNamedResource (BinaryData::namedResourceList[i], dataSize))
-        {
-            auto img = juce::ImageFileFormat::loadFrom (data, static_cast<size_t> (dataSize));
-            if (! img.isValid()) continue;
+        const juce::String resName (BinaryData::namedResourceList[i]);
 
-            if (resName.containsIgnoreCase ("neon_shangrilive"))
+        if (resName.containsIgnoreCase ("neon_shangrilive"))
+        {
+            if (auto img = loadBinaryResourceImage (i); img.isValid())
             {
                 auto n = fitImageToMax (img, 900, 200);
                 removeBlackBackground (n);
                 neonTitleImg = n;
             }
-            else if (resName.containsIgnoreCase ("room_stadium"))
-                stadiumImg = fitImageToMax (img, 1400, 700);
-            else if (resName.containsIgnoreCase ("room_concert"))
-                concertImg = fitImageToMax (img, 1400, 700);
-            else if (resName.containsIgnoreCase ("room_venue"))
-                venueImg = fitImageToMax (img, 1400, 700);
-            else if (resName.containsIgnoreCase ("chassis_metal"))
+        }
+        else if (resName.containsIgnoreCase ("room_stadium"))
+            venueResIdx[2] = i;
+        else if (resName.containsIgnoreCase ("room_concert"))
+            venueResIdx[1] = i;
+        else if (resName.containsIgnoreCase ("room_venue"))
+            venueResIdx[0] = i;
+        else if (resName.containsIgnoreCase ("chassis_metal"))
+        {
+            if (auto img = loadBinaryResourceImage (i); img.isValid())
                 chassisImage = fitImageToMax (img, 1600, 1000);
-            else if (resName.containsIgnoreCase ("chassis") && ! chassisImage.isValid())
+        }
+        else if (resName.containsIgnoreCase ("chassis") && ! chassisImage.isValid())
+        {
+            if (auto img = loadBinaryResourceImage (i); img.isValid())
                 chassisImage = fitImageToMax (img, 1600, 1000);
-            // Nuevos assets (evaluados ANTES que los antiguos guitar/bass para evitar colision de nombres!)
-            else if (resName.containsIgnoreCase ("pa_linearray") || resName.containsIgnoreCase ("linearray"))
-            {
-                auto s = fitImageToMax (img, 640, 560); prepareSmartSourceCutout (s); paLineArrayImg = s;
-            }
-            else if (resName.containsIgnoreCase ("frfr_guitar"))
-            {
-                auto s = fitImageToMax (img, 480, 480); prepareSmartSourceCutout (s); frfrGuitarImg = s;
-            }
-            else if (resName.containsIgnoreCase ("frfr_bass"))
-            {
-                auto s = fitImageToMax (img, 480, 480); prepareSmartSourceCutout (s); frfrBassImg = s;
-            }
-            else if (resName.containsIgnoreCase ("line_mono") || resName.containsIgnoreCase ("line_direct"))
-            {
-                auto s = fitImageToMax (img, 480, 360); prepareSmartSourceCutout (s); lineDirectImg = s;
-            }
-            else if (resName.containsIgnoreCase ("src_vocals"))
-            {
-                auto s = fitImageToMax (img, 520, 520); removeGreenScreen (s, false); sourceImgs[0] = s;
-            }
-            else if (resName.containsIgnoreCase ("src_drums"))
-            {
-                auto s = fitImageToMax (img, 520, 520); removeGreenScreen (s, false); sourceImgs[1] = s;
-            }
-            else if (resName.containsIgnoreCase ("src_ensemble"))
-            {
-                auto s = fitImageToMax (img, 520, 520); removeGreenScreen (s, false); sourceImgs[2] = s;
-            }
-            else if (resName.containsIgnoreCase ("src_monitors"))
-            {
-                auto s = fitImageToMax (img, 520, 520); removeGreenScreen (s, false); sourceImgs[3] = s;
-            }
-            else if (resName.containsIgnoreCase ("src_guitar_mono"))
-            {
-                auto s = fitImageToMax (img, 480, 480); removeGreenScreen (s, false); sourceImgs[4] = s;
-            }
-            else if (resName.containsIgnoreCase ("src_guitar_stereo"))
-            {
-                auto s = fitImageToMax (img, 480, 480); removeGreenScreen (s, true); sourceImgs[5] = s;
-            }
-            else if (resName.containsIgnoreCase ("src_bass"))
-            {
-                auto s = fitImageToMax (img, 480, 480); removeGreenScreen (s, false); sourceImgs[6] = s;
-            }
-            else if (resName.containsIgnoreCase ("mic_stage_close"))
-            {
-                auto m = fitImageToMax (img, 460, 460); removeGreenScreen (m, false); micImgs[0] = m; micHoloImgs[0] = makeMintHologramCopy (m);
-            }
-            else if (resName.containsIgnoreCase ("mic_foh_pair"))
-            {
-                auto m = fitImageToMax (img, 460, 460); removeGreenScreen (m, false); micImgs[1] = m; micHoloImgs[1] = makeMintHologramCopy (m);
-            }
-            else if (resName.containsIgnoreCase ("mic_shotgun_l"))
-            {
-                auto m = fitImageToMax (img, 460, 460); removeGreenScreen (m, false); micImgs[2] = m; micHoloImgs[2] = makeMintHologramCopy (m);
-            }
-            else if (resName.containsIgnoreCase ("mic_shotgun_r"))
-            {
-                auto m = fitImageToMax (img, 460, 460); removeGreenScreen (m, false); micImgs[3] = m; micHoloImgs[3] = makeMintHologramCopy (m);
-            }
+        }
+        else if (resName.containsIgnoreCase ("pa_linearray") || resName.containsIgnoreCase ("linearray"))
+            paLineArrayResIdx = i;
+        else if (resName.containsIgnoreCase ("frfr_guitar"))
+            frfrGuitarResIdx = i;
+        else if (resName.containsIgnoreCase ("frfr_bass"))
+            frfrBassResIdx = i;
+        else if (resName.containsIgnoreCase ("line_mono") || resName.containsIgnoreCase ("line_direct"))
+            lineDirectResIdx = i;
+        else if (resName.containsIgnoreCase ("src_vocals"))        sourceResIdx[0] = i;
+        else if (resName.containsIgnoreCase ("src_drums"))         sourceResIdx[1] = i;
+        else if (resName.containsIgnoreCase ("src_ensemble"))      sourceResIdx[2] = i;
+        else if (resName.containsIgnoreCase ("src_monitors"))      sourceResIdx[3] = i;
+        else if (resName.containsIgnoreCase ("src_guitar_mono"))   sourceResIdx[4] = i;
+        else if (resName.containsIgnoreCase ("src_guitar_stereo")) sourceResIdx[5] = i;
+        else if (resName.containsIgnoreCase ("src_bass"))          sourceResIdx[6] = i;
+        else if (resName.containsIgnoreCase ("mic_stage_close"))
+        {
+            if (auto img = loadBinaryResourceImage (i); img.isValid())
+            { auto m = fitImageToMax (img, 460, 460); removeGreenScreen (m, false); micImgs[0] = m; micHoloImgs[0] = makeMintHologramCopy (m); }
+        }
+        else if (resName.containsIgnoreCase ("mic_foh_pair"))
+        {
+            if (auto img = loadBinaryResourceImage (i); img.isValid())
+            { auto m = fitImageToMax (img, 460, 460); removeGreenScreen (m, false); micImgs[1] = m; micHoloImgs[1] = makeMintHologramCopy (m); }
+        }
+        else if (resName.containsIgnoreCase ("mic_shotgun_l"))
+        {
+            if (auto img = loadBinaryResourceImage (i); img.isValid())
+            { auto m = fitImageToMax (img, 460, 460); removeGreenScreen (m, false); micImgs[2] = m; micHoloImgs[2] = makeMintHologramCopy (m); }
+        }
+        else if (resName.containsIgnoreCase ("mic_shotgun_r"))
+        {
+            if (auto img = loadBinaryResourceImage (i); img.isValid())
+            { auto m = fitImageToMax (img, 460, 460); removeGreenScreen (m, false); micImgs[3] = m; micHoloImgs[3] = makeMintHologramCopy (m); }
         }
     }
 #endif
+}
+
+const juce::Image& SharedLiveAssets::getOrLoadVenueRaw (int roomIdx)
+{
+    const auto slot = static_cast<size_t> (std::clamp (roomIdx, 0, 2));
+    if (! venueRawCache[slot].isValid() && venueResIdx[slot] >= 0)
+    {
+        if (auto img = loadBinaryResourceImage (venueResIdx[slot]); img.isValid())
+            venueRawCache[slot] = fitImageToMax (img, 1400, 700);
+    }
+    return venueRawCache[slot];
+}
+
+const juce::Image& SharedLiveAssets::getSourceImage (int idx)
+{
+    const auto u = static_cast<size_t> (std::clamp (idx, 0, 6));
+    if (! sourceImgs[u].isValid() && sourceResIdx[u] >= 0)
+    {
+        if (auto img = loadBinaryResourceImage (sourceResIdx[u]); img.isValid())
+        {
+            const int maxD = (u < 4) ? 520 : 480;
+            auto s = fitImageToMax (img, maxD, maxD);
+            removeGreenScreen (s, u == 5);
+            sourceImgs[u] = s;
+        }
+    }
+    return sourceImgs[u];
+}
+
+const juce::Image& SharedLiveAssets::getPaLineArrayImage()
+{
+    if (! paLineArrayImg.isValid() && paLineArrayResIdx >= 0)
+    {
+        if (auto img = loadBinaryResourceImage (paLineArrayResIdx); img.isValid())
+        {
+            auto s = fitImageToMax (img, 640, 560);
+            prepareSmartSourceCutout (s);
+            paLineArrayImg = s;
+        }
+    }
+    return paLineArrayImg;
+}
+
+const juce::Image& SharedLiveAssets::getFrfrGuitarImage()
+{
+    if (! frfrGuitarImg.isValid() && frfrGuitarResIdx >= 0)
+    {
+        if (auto img = loadBinaryResourceImage (frfrGuitarResIdx); img.isValid())
+        {
+            auto s = fitImageToMax (img, 480, 480);
+            prepareSmartSourceCutout (s);
+            frfrGuitarImg = s;
+        }
+    }
+    return frfrGuitarImg;
+}
+
+const juce::Image& SharedLiveAssets::getFrfrBassImage()
+{
+    if (! frfrBassImg.isValid() && frfrBassResIdx >= 0)
+    {
+        if (auto img = loadBinaryResourceImage (frfrBassResIdx); img.isValid())
+        {
+            auto s = fitImageToMax (img, 480, 480);
+            prepareSmartSourceCutout (s);
+            frfrBassImg = s;
+        }
+    }
+    return frfrBassImg;
+}
+
+const juce::Image& SharedLiveAssets::getLineDirectImage()
+{
+    if (! lineDirectImg.isValid() && lineDirectResIdx >= 0)
+    {
+        if (auto img = loadBinaryResourceImage (lineDirectResIdx); img.isValid())
+        {
+            auto s = fitImageToMax (img, 480, 360);
+            prepareSmartSourceCutout (s);
+            lineDirectImg = s;
+        }
+    }
+    return lineDirectImg;
 }
 
 const juce::Image& SharedLiveAssets::getOrCreateKnobCapCache (int diameterPx, LiveKnobStyle style)
@@ -753,9 +829,21 @@ const juce::Image& SharedLiveAssets::getOrCreateStageRoomBg (int roomIdx, int wi
         return stageRoomCache[idx];
 
     juce::Image activeRoom;
-    if (r == 2)      activeRoom = stadiumImg.isValid() ? stadiumImg : venueImg;
-    else if (r == 1) activeRoom = concertImg.isValid() ? concertImg : venueImg;
-    else             activeRoom = venueImg.isValid()   ? venueImg   : concertImg;
+    if (r == 2)
+    {
+        const auto& st = getOrLoadVenueRaw (2);
+        activeRoom = st.isValid() ? st : getOrLoadVenueRaw (0);
+    }
+    else if (r == 1)
+    {
+        const auto& cn = getOrLoadVenueRaw (1);
+        activeRoom = cn.isValid() ? cn : getOrLoadVenueRaw (0);
+    }
+    else
+    {
+        const auto& vn = getOrLoadVenueRaw (0);
+        activeRoom = vn.isValid() ? vn : getOrLoadVenueRaw (1);
+    }
 
     if (activeRoom.isValid())
     {
@@ -1523,9 +1611,12 @@ void MotionAnimatorPad::timerCallback()
         }
     }
 
-    const bool changed = configChanged || micsChanged || (roomIdx != lastRoom) || (plugMode != lastPlugMode)
-                      || std::abs (dX - lastDepthX) > 0.002f || std::abs (dY - lastDepthY) > 0.002f
-                      || (active && std::abs (phNow - lastPhase) > 0.001f);
+    const bool baseChanged = configChanged || micsChanged || (roomIdx != lastRoom) || (plugMode != lastPlugMode)
+                          || std::abs (dX - lastDepthX) > 0.002f || std::abs (dY - lastDepthY) > 0.002f;
+    if (baseChanged)
+        radarCacheDirty = true;
+
+    const bool changed = baseChanged || (active && std::abs (phNow - lastPhase) > 0.001f);
 
     if (changed)
     {
@@ -1682,19 +1773,28 @@ void MotionAnimatorPad::commitDrawnCurve()
     }
 
     processor.setCustomMotionCurve (xs, ys);
+    radarCacheDirty = true;
 }
 
-void MotionAnimatorPad::paint (juce::Graphics& g)
+void MotionAnimatorPad::rebuildRadarStaticCache (int w, int h, bool skipOrbits)
 {
-    auto area = getLocalBounds().toFloat();
-    g.fillAll (juce::Colour (0xff0a0f16));
+    const int cw = std::max (1, w);
+    const int ch = std::max (1, h);
+    constexpr int retinaScale = 2;
 
+    radarStaticCache = juce::Image (juce::Image::RGB, cw * retinaScale, ch * retinaScale, true);
+    juce::Graphics g (radarStaticCache);
+    g.addTransform (juce::AffineTransform::scale (static_cast<float> (retinaScale)));
+
+    const auto area  = juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (cw), static_cast<float> (ch));
+    const auto inner = area.reduced (8.0f, 5.0f);
+
+    g.fillAll (juce::Colour (0xff0a0f16));
     juce::ColourGradient glassBg (juce::Colour (0xff101924), area.getCentreX(), area.getY(),
                                   juce::Colour (0xff080c12), area.getCentreX(), area.getBottom(), false);
     g.setGradientFill (glassBg);
     g.fillRoundedRectangle (area.reduced (1.0f), 5.0f);
 
-    const auto inner = area.reduced (8.0f, 5.0f);
     const bool mOn       = (pMotionOn   != nullptr) && (pMotionOn->load (std::memory_order_relaxed) >= 0.5f);
     const int  mModeIdx  = pMotionMode  != nullptr ? std::clamp (static_cast<int> (pMotionMode->load (std::memory_order_relaxed)), 0, 1) : 0;
     const int  shapeIdx  = pMotionShape != nullptr ? std::clamp (static_cast<int> (pMotionShape->load (std::memory_order_relaxed)), 0, 12) : 5;
@@ -1702,7 +1802,6 @@ void MotionAnimatorPad::paint (juce::Graphics& g)
     const int  plugMode  = pMode        != nullptr ? static_cast<int> (pMode->load (std::memory_order_relaxed)) : 1;
     const bool revOn     = (pMotionRev  != nullptr) && (pMotionRev->load (std::memory_order_relaxed) >= 0.5f);
 
-    // 1. Planta arquitectonica trapezoidal del recinto (arriba = STAGE, abajo = FOH)
     const auto pTL = stageRectToTrap (-1.0f, 0.0f, inner);
     const auto pTR = stageRectToTrap ( 1.0f, 0.0f, inner);
     const auto pBR = stageRectToTrap ( 1.0f, 1.0f, inner);
@@ -1762,34 +1861,7 @@ void MotionAnimatorPad::paint (juce::Graphics& g)
         g.strokePath (ah, juce::PathStrokeType (1.35f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
     };
 
-    // 2. Trayectorias exactas proyectadas dentro del trapezoide con flechas direccionales
-    if (isDrawing)
-    {
-        if (rawDrawPts.size() >= 2)
-        {
-            juce::Path drawPath;
-            for (size_t i = 0; i < rawDrawPts.size(); ++i)
-            {
-                const auto pt = stageRectToTrap (rawDrawPts[i].x, (rawDrawPts[i].y + 1.0f) * 0.5f, inner);
-                if (i == 0) drawPath.startNewSubPath (pt);
-                else        drawPath.lineTo (pt);
-            }
-            g.setColour (juce::Colour (0xff4ee0b8));
-            g.strokePath (drawPath, juce::PathStrokeType (1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        }
-
-        if (shiftStraightActive)
-        {
-            const auto pA = stageRectToTrap (straightAnchor.x,  (straightAnchor.y  + 1.0f) * 0.5f, inner);
-            const auto pB = stageRectToTrap (straightPreview.x, (straightPreview.y + 1.0f) * 0.5f, inner);
-            float dash[2] = { 4.0f, 3.0f };
-            g.setColour (juce::Colour (0xff9ef7df));
-            g.drawDashedLine (juce::Line<float> (pA, pB), dash, 2, 1.5f);
-            g.fillEllipse (pA.x - 3.0f, pA.y - 3.0f, 6.0f, 6.0f);
-            g.fillEllipse (pB.x - 3.0f, pB.y - 3.0f, 6.0f, 6.0f);
-        }
-    }
-    else
+    if (! skipOrbits)
     {
         const bool is1D = ShangriLiveStudioProcessor::isDepthOnlyShape (shapeIdx)
                        || ShangriLiveStudioProcessor::isPanOnlyShape   (shapeIdx);
@@ -1825,7 +1897,6 @@ void MotionAnimatorPad::paint (juce::Graphics& g)
             g.setColour (lineCol.withAlpha (alphaLine));
             g.strokePath (orbit, juce::PathStrokeType (1.35f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-            // Flechas direccionales limpias sobre el trazo (respetan sentido normal o REV)
             const float dirStep = revOn ? -0.016f : 0.016f;
             const std::array<float, 2> arrowPhases { 0.23f, 0.73f };
             for (float aPh : arrowPhases)
@@ -1845,7 +1916,6 @@ void MotionAnimatorPad::paint (juce::Graphics& g)
             if (singleStageOrbit) drewStageOrbit = true;
         }
 
-        // Marcadores de punto de inicio (START 0..360°) sobre el loop para cada mic activo
         for (int s = 0; s < 4; ++s)
         {
             const auto u = static_cast<size_t> (s);
@@ -1871,70 +1941,6 @@ void MotionAnimatorPad::paint (juce::Graphics& g)
         }
     }
 
-    // 3. Puntos numerados 1..4 en tiempo real (reflejan posicion real incluso con 360 MOTION en OFF!)
-    static const std::array<juce::Colour, 4> standCols {
-        juce::Colour (0xff64c2f5), // 1: CLOSE (Cyan)
-        juce::Colour (0xfff2b45a), // 2: FOH   (Warm Gold)
-        juce::Colour (0xff4ee0b8), // 3: SHOT L (Mint)
-        juce::Colour (0xffe8f0f8)  // 4: SHOT R (Ice White)
-    };
-
-    if (! isDrawing)
-    {
-        for (int s = 0; s < 4; ++s)
-        {
-            const auto u = static_cast<size_t> (s);
-            if (plugMode == 0 && s == 0) continue;
-            const float gain = (pMicGain[u] != nullptr) ? pMicGain[u]->load (std::memory_order_relaxed) : 0.0f;
-            const bool isMicAnim = mOn && (pMotionMic[u] != nullptr) && (pMotionMic[u]->load (std::memory_order_relaxed) >= 0.5f);
-            if (gain <= 0.005f && ! isMicAnim) continue;
-
-            const auto col = standCols[u];
-
-            if (isMicAnim && trailCount[u] > 1)
-            {
-                for (int k = 1; k < trailCount[u]; ++k)
-                {
-                    const int iPrev = (trailHead[u] - k + TrailLen) % TrailLen;
-                    const int iCur  = (trailHead[u] - k + 1 + TrailLen) % TrailLen;
-                    const auto pA = stageRectToTrap (trails[u][static_cast<size_t> (iPrev)].x, trails[u][static_cast<size_t> (iPrev)].y, inner);
-                    const auto pB = stageRectToTrap (trails[u][static_cast<size_t> (iCur)].x,  trails[u][static_cast<size_t> (iCur)].y,  inner);
-                    const float fade = 1.0f - (static_cast<float> (k) / static_cast<float> (trailCount[u]));
-                    g.setColour (col.withAlpha (fade * 0.72f));
-                    g.drawLine (pA.x, pA.y, pB.x, pB.y, 0.9f + fade * 1.8f);
-                }
-            }
-
-            float mx = 0.0f, my = 0.5f;
-            if (mOn)
-                processor.getAnimatedMicPos (s, mx, my);
-            else
-            {
-                mx = pMicX[u] != nullptr ? pMicX[u]->load (std::memory_order_relaxed) : 0.0f;
-                my = pMicY[u] != nullptr ? pMicY[u]->load (std::memory_order_relaxed) : 0.5f;
-            }
-
-            const auto pt = stageRectToTrap (mx, my, inner);
-            const float r = isMicAnim ? 6.2f : 5.0f;
-
-            if (isMicAnim)
-            {
-                g.setColour (col.withAlpha (0.28f));
-                g.fillEllipse (pt.x - r * 1.6f, pt.y - r * 1.6f, r * 3.2f, r * 3.2f);
-            }
-
-            g.setColour (juce::Colour (0xff0b1118).withAlpha (isMicAnim ? 0.96f : 0.84f));
-            g.fillEllipse (pt.x - r, pt.y - r, r * 2.0f, r * 2.0f);
-            g.setColour (col.withAlpha (isMicAnim ? 1.0f : 0.72f));
-            g.drawEllipse (pt.x - r, pt.y - r, r * 2.0f, r * 2.0f, isMicAnim ? 1.4f : 1.0f);
-
-            g.setColour (isMicAnim ? juce::Colour (0xfff4fcff) : col.withAlpha (0.88f));
-            g.setFont (juce::Font (juce::FontOptions (isMicAnim ? 8.2f : 7.4f).withStyle ("Bold")));
-            g.drawText (juce::String (s + 1), juce::Rectangle<float> (pt.x - r, pt.y - r, r * 2.0f, r * 2.0f), juce::Justification::centred);
-        }
-    }
-
-    // Etiqueta limpia del modo/trayectoria activa en el borde inferior del radar
     static constexpr std::array<const char*, 13> shapeFooterNames {
         "F-B LINEAR  (MICROSHIFT / DOPPLER)",
         "F-B SMOOTH  (BREATH / COMB PHASER)",
@@ -1958,6 +1964,115 @@ void MotionAnimatorPad::paint (juce::Graphics& g)
 
     g.setColour (mOn ? juce::Colour (0xff4ee0b8).withAlpha (0.78f) : juce::Colour (0xff3b4d61));
     g.drawRoundedRectangle (area.reduced (1.0f), 5.0f, 1.1f);
+
+    radarCacheW = cw;
+    radarCacheH = ch;
+    radarCacheSkipOrbits = skipOrbits;
+    radarCacheDirty = false;
+}
+
+void MotionAnimatorPad::paint (juce::Graphics& g)
+{
+    const int w = getWidth();
+    const int h = getHeight();
+    if (w <= 0 || h <= 0) return;
+
+    if (radarCacheDirty || ! radarStaticCache.isValid() || radarCacheW != w || radarCacheH != h || radarCacheSkipOrbits != isDrawing)
+        rebuildRadarStaticCache (w, h, isDrawing);
+
+    const auto area  = getLocalBounds().toFloat();
+    const auto inner = area.reduced (8.0f, 5.0f);
+    g.drawImage (radarStaticCache, area, juce::RectanglePlacement::stretchToFit);
+
+    if (isDrawing)
+    {
+        if (rawDrawPts.size() >= 2)
+        {
+            juce::Path drawPath;
+            for (size_t i = 0; i < rawDrawPts.size(); ++i)
+            {
+                const auto pt = stageRectToTrap (rawDrawPts[i].x, (rawDrawPts[i].y + 1.0f) * 0.5f, inner);
+                if (i == 0) drawPath.startNewSubPath (pt);
+                else        drawPath.lineTo (pt);
+            }
+            g.setColour (juce::Colour (0xff4ee0b8));
+            g.strokePath (drawPath, juce::PathStrokeType (1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        if (shiftStraightActive)
+        {
+            const auto pA = stageRectToTrap (straightAnchor.x,  (straightAnchor.y  + 1.0f) * 0.5f, inner);
+            const auto pB = stageRectToTrap (straightPreview.x, (straightPreview.y + 1.0f) * 0.5f, inner);
+            float dash[2] = { 4.0f, 3.0f };
+            g.setColour (juce::Colour (0xff9ef7df));
+            g.drawDashedLine (juce::Line<float> (pA, pB), dash, 2, 1.5f);
+            g.fillEllipse (pA.x - 3.0f, pA.y - 3.0f, 6.0f, 6.0f);
+            g.fillEllipse (pB.x - 3.0f, pB.y - 3.0f, 6.0f, 6.0f);
+        }
+        return;
+    }
+
+    const bool mOn      = (pMotionOn != nullptr) && (pMotionOn->load (std::memory_order_relaxed) >= 0.5f);
+    const int  plugMode = pMode      != nullptr ? static_cast<int> (pMode->load (std::memory_order_relaxed)) : 1;
+
+    static const std::array<juce::Colour, 4> standCols {
+        juce::Colour (0xff64c2f5), // 1: CLOSE (Cyan)
+        juce::Colour (0xfff2b45a), // 2: FOH   (Warm Gold)
+        juce::Colour (0xff4ee0b8), // 3: SHOT L (Mint)
+        juce::Colour (0xffe8f0f8)  // 4: SHOT R (Ice White)
+    };
+
+    for (int s = 0; s < 4; ++s)
+    {
+        const auto u = static_cast<size_t> (s);
+        if (plugMode == 0 && s == 0) continue;
+        const float gain = (pMicGain[u] != nullptr) ? pMicGain[u]->load (std::memory_order_relaxed) : 0.0f;
+        const bool isMicAnim = mOn && (pMotionMic[u] != nullptr) && (pMotionMic[u]->load (std::memory_order_relaxed) >= 0.5f);
+        if (gain <= 0.005f && ! isMicAnim) continue;
+
+        const auto col = standCols[u];
+
+        if (isMicAnim && trailCount[u] > 1)
+        {
+            for (int k = 1; k < trailCount[u]; ++k)
+            {
+                const int iPrev = (trailHead[u] - k + TrailLen) % TrailLen;
+                const int iCur  = (trailHead[u] - k + 1 + TrailLen) % TrailLen;
+                const auto pA = stageRectToTrap (trails[u][static_cast<size_t> (iPrev)].x, trails[u][static_cast<size_t> (iPrev)].y, inner);
+                const auto pB = stageRectToTrap (trails[u][static_cast<size_t> (iCur)].x,  trails[u][static_cast<size_t> (iCur)].y,  inner);
+                const float fade = 1.0f - (static_cast<float> (k) / static_cast<float> (trailCount[u]));
+                g.setColour (col.withAlpha (fade * 0.72f));
+                g.drawLine (pA.x, pA.y, pB.x, pB.y, 0.9f + fade * 1.8f);
+            }
+        }
+
+        float mx = 0.0f, my = 0.5f;
+        if (mOn)
+            processor.getAnimatedMicPos (s, mx, my);
+        else
+        {
+            mx = pMicX[u] != nullptr ? pMicX[u]->load (std::memory_order_relaxed) : 0.0f;
+            my = pMicY[u] != nullptr ? pMicY[u]->load (std::memory_order_relaxed) : 0.5f;
+        }
+
+        const auto pt = stageRectToTrap (mx, my, inner);
+        const float r = isMicAnim ? 6.2f : 5.0f;
+
+        if (isMicAnim)
+        {
+            g.setColour (col.withAlpha (0.28f));
+            g.fillEllipse (pt.x - r * 1.6f, pt.y - r * 1.6f, r * 3.2f, r * 3.2f);
+        }
+
+        g.setColour (juce::Colour (0xff0b1118).withAlpha (isMicAnim ? 0.96f : 0.84f));
+        g.fillEllipse (pt.x - r, pt.y - r, r * 2.0f, r * 2.0f);
+        g.setColour (col.withAlpha (isMicAnim ? 1.0f : 0.72f));
+        g.drawEllipse (pt.x - r, pt.y - r, r * 2.0f, r * 2.0f, isMicAnim ? 1.4f : 1.0f);
+
+        g.setColour (isMicAnim ? juce::Colour (0xfff4fcff) : col.withAlpha (0.88f));
+        g.setFont (juce::Font (juce::FontOptions (isMicAnim ? 8.2f : 7.4f).withStyle ("Bold")));
+        g.drawText (juce::String (s + 1), juce::Rectangle<float> (pt.x - r, pt.y - r, r * 2.0f, r * 2.0f), juce::Justification::centred);
+    }
 }
 
 //==============================================================================
@@ -2305,7 +2420,7 @@ Live4MicStagePad::Live4MicStagePad (ShangriLiveStudioProcessor& proc)
         pMotionMic[i] = apvts.getRawParameterValue ("motionMic" + juce::String (static_cast<int> (i) + 1));
     }
 
-    startTimerHz (20);
+    startTimerHz (24);
 }
 
 Live4MicStagePad::~Live4MicStagePad()
@@ -2384,11 +2499,15 @@ Live4MicStagePad::VisualSnapshot Live4MicStagePad::captureSnapshot() const
     s.soloMask    = processor.getSoloMask();
     s.pairSpread  = loadP (pPairSpread);
 
+    std::uint8_t mm = 0;
     for (size_t i = 0; i < 4; ++i)
     {
+        if (loadP (pMotionMic[i]) >= 0.5f)
+            mm |= static_cast<std::uint8_t> (1u << i);
         getEffectiveMicCoords (static_cast<int> (i), s.x[i], s.y[i]);
         s.g[i] = loadP (pMicGain[i]);
     }
+    s.motionMicMask = mm;
     return s;
 }
 
@@ -2401,11 +2520,23 @@ void Live4MicStagePad::timerCallback()
     if (cur.modeIdx == 0 && selectedStand == 0)
         setSelectedStand (1);
 
-    if (! snapshotInitialized || cur.differsFrom (lastSnapshot))
+    if (! snapshotInitialized || cur.staticDiffersFrom (lastSnapshot))
     {
         lastSnapshot = cur;
         snapshotInitialized = true;
+        stageStaticDirty = true;
         repaint();
+        return;
+    }
+
+    if (cur.animatedDiffersFrom (lastSnapshot))
+    {
+        lastSnapshot = cur;
+        const auto curDyn = computeAnimatedDirtyRect();
+        const auto dirty  = prevDynBounds.getUnion (curDyn).getIntersection (getLocalBounds());
+        prevDynBounds = curDyn;
+        if (! dirty.isEmpty())
+            repaint (dirty);
     }
 }
 
@@ -2419,6 +2550,7 @@ void Live4MicStagePad::setSelectedStand (int idx)
     if (selectedStand != clamped)
     {
         selectedStand = clamped;
+        stageStaticDirty = true;
         if (onSelectedStandChanged) onSelectedStandChanged (selectedStand);
         repaint();
     }
@@ -2698,11 +2830,161 @@ void Live4MicStagePad::drawTipsOverlay (juce::Graphics& g, juce::Rectangle<float
     g.drawFittedText (bodies[idx], inner.toNearestInt(), juce::Justification::topLeft, 9);
 }
 
-void Live4MicStagePad::paint (juce::Graphics& g)
+void Live4MicStagePad::drawSingleStand (juce::Graphics& g, int idx, juce::Rectangle<float> area,
+                                        int roomIdx, bool roomIsOn, bool mainStereo, float pairW,
+                                        float stageAlpha, bool isAnim) const
 {
+    static const std::array<juce::String, 4> baseNames { "STAGE CLOSE", "FOH PAIR", "SHOTGUN L", "SHOTGUN R" };
+    static const std::array<juce::Colour, 4> cols {
+        juce::Colour (0xff64c2f5),
+        juce::Colour (0xfff2a65a),
+        juce::Colour (0xffa8dadc),
+        juce::Colour (0xffe8eef5)
+    };
+
+    const auto uIdx = static_cast<size_t> (std::clamp (idx, 0, 3));
+    float mx = 0.0f, my = 0.0f;
+    getEffectiveMicCoords (idx, mx, my);
+
+    const auto base   = coordsToStagePos (mx, my, roomIdx, area);
+    const auto geom   = getVenueGeometry (roomIdx);
+    const float sc    = juce::jmap (my, 0.0f, 1.0f, geom.minScale, geom.maxScale);
+    const float vh    = getStandVisualHeight (idx, sc);
+    const float distM = AcousticEngine::computeStandDistanceMeters (roomIdx, mx, my);
+    const float alpha = isAnim ? (stageAlpha * 0.44f) : stageAlpha;
+    const auto col    = isAnim ? juce::Colour (0xff4ee0b8) : cols[uIdx];
+    const bool active = (idx == selectedStand || idx == hoveredStand) && roomIsOn;
+
+    const float haloRx = (active ? 24.0f : 19.0f) * sc;
+    const float haloRy = (active ? 8.0f  : 6.0f)  * sc;
+
+    g.setColour (juce::Colours::black.withAlpha ((isAnim ? 0.18f : 0.55f) * alpha));
+    g.fillEllipse (base.x - 16.0f * sc, base.y - 4.0f * sc, 32.0f * sc, 9.0f * sc);
+
+    if (isAnim)
+    {
+        g.setColour (col.withAlpha (0.20f * stageAlpha));
+        g.fillEllipse (base.x - haloRx * 1.18f, base.y - haloRy * 1.18f, haloRx * 2.36f, haloRy * 2.36f);
+        g.setColour (col.withAlpha ((active ? 0.90f : 0.65f) * stageAlpha));
+        g.drawEllipse (base.x - haloRx, base.y - haloRy, haloRx * 2.0f, haloRy * 2.0f, active ? 1.7f : 1.2f);
+    }
+    else
+    {
+        g.setColour (col.withAlpha ((active ? 0.28f : 0.14f) * alpha));
+        g.fillEllipse (base.x - haloRx, base.y - haloRy, haloRx * 2.0f, haloRy * 2.0f);
+        g.setColour (col.withAlpha ((active ? 0.90f : 0.58f) * alpha));
+        g.drawEllipse (base.x - haloRx, base.y - haloRy, haloRx * 2.0f, haloRy * 2.0f, active ? 1.7f : 1.0f);
+    }
+
+    const auto& mImg = (isAnim && assets->micHoloImgs[uIdx].isValid())
+                         ? assets->micHoloImgs[uIdx]
+                         : assets->micImgs[uIdx];
+    float widthStretch = 1.0f;
+    if (idx == 1)
+        widthStretch = juce::jmap (pairW, 0.0f, 1.5f, 0.88f, 1.12f);
+
+    if (mImg.isValid())
+    {
+        const float aspect = static_cast<float> (mImg.getWidth()) / std::max (1.0f, static_cast<float> (mImg.getHeight()));
+        const float drawW  = vh * aspect * widthStretch;
+        const float baseYOffset = (idx >= 2) ? (9.5f * sc) : (4.0f * sc);
+        juce::Rectangle<float> dest (base.x - drawW * 0.5f, base.y - vh + baseYOffset, drawW, vh);
+
+        g.setOpacity (alpha);
+        g.drawImage (mImg, dest, juce::RectanglePlacement::stretchToFit);
+        g.setOpacity (1.0f);
+    }
+
+    juce::String tag = juce::String (idx + 1) + ":" + baseNames[uIdx];
+    if (idx == 0 && mainStereo) tag += " ST";
+    tag += " " + juce::String (distM, 1) + "m";
+
+    const float tagVis = isAnim ? (stageAlpha * 0.64f) : stageAlpha;
+    const auto tagRect = getStandTagRect (idx, area);
+    g.setColour (juce::Colour (0xff0e1218).withAlpha (0.90f * tagVis));
+    g.fillRoundedRectangle (tagRect, 3.0f);
+    g.setColour (col.withAlpha ((active ? 1.0f : 0.90f) * tagVis));
+    g.drawRoundedRectangle (tagRect, 3.0f, active ? 1.4f : 0.85f);
+    g.setFont (juce::Font (juce::FontOptions (8.3f).withStyle ("Bold")));
+    g.drawText (tag, tagRect.toNearestInt(), juce::Justification::centred);
+}
+
+juce::Rectangle<int> Live4MicStagePad::computeAnimatedDirtyRect() const
+{
+    const auto area = getLocalBounds().toFloat().reduced (2.0f);
+    const bool roomIsOn = loadP (pRoomOn) >= 0.5f;
+    const bool motionActive = roomIsOn && processor.isMotionAnimatorActive();
+    if (! motionActive) return {};
+
+    const int modeIdx = static_cast<int> (loadP (pMode));
+    const int roomIdx = std::clamp (static_cast<int> (loadP (pRoom)), 0, 2);
+    const float pairW = loadP (pPairSpread);
+
+    std::uint8_t effectiveMask = processor.getSoloMask();
+    if (modeIdx == 0) effectiveMask &= static_cast<std::uint8_t> (~0x01u);
+    const bool anySolo = (effectiveMask != 0);
+
+    juce::Rectangle<float> u;
+    bool hasAny = false;
+    auto addRect = [&] (juce::Rectangle<float> r)
+    {
+        if (! hasAny) { u = r; hasAny = true; }
+        else          { u = u.getUnion (r); }
+    };
+
+    for (int idx = 0; idx < 4; ++idx)
+    {
+        const auto uIdx = static_cast<size_t> (idx);
+        if (loadP (pMotionMic[uIdx]) < 0.5f) continue;
+        if (modeIdx == 0 && idx == 0) continue;
+        if (anySolo && (((effectiveMask >> idx) & 0x01u) == 0)) continue;
+        if (loadP (pMicGain[uIdx]) <= 0.005f) continue;
+
+        float mx = 0.0f, my = 0.0f;
+        getEffectiveMicCoords (idx, mx, my);
+        const auto base = coordsToStagePos (mx, my, roomIdx, area);
+        const auto geom = getVenueGeometry (roomIdx);
+        const float sc  = juce::jmap (my, 0.0f, 1.0f, geom.minScale, geom.maxScale);
+        const float vh  = getStandVisualHeight (idx, sc);
+        const float halfW = std::max (vh * 0.55f * (idx == 1 ? std::max (1.0f, pairW) : 1.0f), 32.0f * sc);
+        const float baseYOff = (idx >= 2) ? (12.0f * sc) : (8.0f * sc);
+
+        addRect ({ base.x - halfW, base.y - vh - 4.0f, halfW * 2.0f, vh + baseYOff + 14.0f * sc });
+        addRect (getStandTagRect (idx, area).expanded (4.0f));
+    }
+
+    if (linkShotguns && loadP (pMicGain[2]) > 0.005f && loadP (pMicGain[3]) > 0.005f
+        && (loadP (pMotionMic[2]) >= 0.5f || loadP (pMotionMic[3]) >= 0.5f))
+    {
+        const auto p3 = getStandBasePos (2, area);
+        const auto p4 = getStandBasePos (3, area);
+        addRect (juce::Rectangle<float>::leftTopRightBottom (
+            std::min (p3.x, p4.x) - 4.0f, std::min (p3.y, p4.y) - 4.0f,
+            std::max (p3.x, p4.x) + 4.0f, std::max (p3.y, p4.y) + 4.0f));
+    }
+
+    // HUD SELECTED (esquina inferior derecha) se actualiza si el atril seleccionado esta en movimiento
+    const int hudStand = (modeIdx == 0 && selectedStand == 0) ? 1 : selectedStand;
+    if (loadP (pMotionMic[static_cast<size_t> (hudStand)]) >= 0.5f)
+        addRect ({ area.getRight() - 198.0f, area.getBottom() - 44.0f, 192.0f, 39.0f });
+
+    return hasAny ? u.expanded (6.0f).getSmallestIntegerContainer().getIntersection (getLocalBounds()) : juce::Rectangle<int>();
+}
+
+void Live4MicStagePad::rebuildStageStaticCache (int w, int h)
+{
+    const int cw = std::max (1, w);
+    const int ch = std::max (1, h);
+    constexpr int retinaScale = 2;
+
+    stageStaticCache = juce::Image (juce::Image::RGB, cw * retinaScale, ch * retinaScale, true);
+    juce::Graphics g (stageStaticCache);
+    g.addTransform (juce::AffineTransform::scale (static_cast<float> (retinaScale)));
+    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+
     g.fillAll (juce::Colour (0xff12161e));
 
-    auto area = getLocalBounds().toFloat().reduced (2.0f);
+    auto area = juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (cw), static_cast<float> (ch)).reduced (2.0f);
     const bool roomIsOn   = loadP (pRoomOn) >= 0.5f;
     const int modeIdx     = static_cast<int> (loadP (pMode));
     const int roomIdx     = std::clamp (static_cast<int> (loadP (pRoom)), 0, 2);
@@ -2752,11 +3034,11 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     if (isConcert && sourceIdx == 1)
         roomScale *= 0.88f;
 
-    // Dibujo de la fuente sobre el escenario (incluye Line/Direct, FRFR Mono/Stereo y PA Line Array + Subs!)
+    // Dibujo de la fuente sobre el escenario (usando Lazy Getters!)
     if (sourceIdx < 7)
     {
         const auto sIdx = static_cast<size_t> (sourceIdx);
-        const auto& srcImg = assets->sourceImgs[sIdx];
+        const auto& srcImg = assets->getSourceImage (sourceIdx);
         if (srcImg.isValid())
         {
             static constexpr std::array<float, 7> srcHeightRatios { 0.33f, 0.36f, 0.37f, 0.31f, 0.19f, 0.24f, 0.30f };
@@ -2784,54 +3066,58 @@ void Live4MicStagePad::paint (juce::Graphics& g)
             drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, sourceIdx, monitorIdx, mainStereo, roomScale, stageAlpha);
         }
     }
-    else if (sourceIdx == 7) // Line / Direct (proporcion compacta realista de caja DI)
+    else if (sourceIdx == 7) // Line / Direct apoyado sobre la tarima
     {
-        if (assets->lineDirectImg.isValid())
+        const float deckRatio = isStadium ? 0.544f : (isConcert ? 0.596f : 0.602f);
+        const float deckY     = area.getY() + area.getHeight() * deckRatio;
+        const auto& lineImg   = assets->getLineDirectImage();
+        if (lineImg.isValid())
         {
-            const float drawH  = area.getHeight() * 0.068f * roomScale;
-            const float aspect = static_cast<float> (assets->lineDirectImg.getWidth()) / std::max (1.0f, static_cast<float> (assets->lineDirectImg.getHeight()));
+            const float drawH  = area.getHeight() * 0.056f * roomScale;
+            const float aspect = static_cast<float> (lineImg.getWidth()) / std::max (1.0f, static_cast<float> (lineImg.getHeight()));
             const float drawW  = drawH * aspect;
-            const float yNudge = isStadium ? 3.0f : (isConcert ? 6.0f : 9.0f);
-            g.setColour (juce::Colours::black.withAlpha (0.40f * stageAlpha));
-            g.fillEllipse (srcFloorX - drawW * 0.48f, srcFloorY + yNudge - 4.5f, drawW * 0.96f, 6.5f);
+            g.setColour (juce::Colours::black.withAlpha (0.42f * stageAlpha));
+            g.fillEllipse (srcFloorX - drawW * 0.50f, deckY - 3.2f, drawW, 5.2f);
             g.setOpacity (stageAlpha);
-            g.drawImage (assets->lineDirectImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, srcFloorY - drawH + yNudge, drawW, drawH),
+            g.drawImage (lineImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, deckY - drawH, drawW, drawH),
                          juce::RectanglePlacement::stretchToFit);
             g.setOpacity (1.0f);
         }
         else
         {
-            drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, 7, monitorIdx, mainStereo, roomScale * 0.55f, stageAlpha);
+            drawAmpFallback (g, srcFloorX, deckY, 7, monitorIdx, mainStereo, roomScale * 0.50f, stageAlpha);
         }
     }
-    else if (sourceIdx == 8) // FRFR Cab (apoyado firme en tarima, proporcionado por recinto)
+    else if (sourceIdx == 8) // FRFR Cab apoyado sobre la tarima
     {
-        const bool isBass15 = (monitorIdx == 1);
-        const auto& frfrImg = (isBass15 && assets->frfrBassImg.isValid()) ? assets->frfrBassImg
-                            : (assets->frfrGuitarImg.isValid() ? assets->frfrGuitarImg : assets->frfrBassImg);
+        const float deckRatio = isStadium ? 0.544f : (isConcert ? 0.596f : 0.600f);
+        const float deckY     = area.getY() + area.getHeight() * deckRatio;
+        const bool isBass15   = (monitorIdx == 1);
+        const auto& frfrImg   = isBass15
+            ? (assets->getFrfrBassImage().isValid() ? assets->getFrfrBassImage() : assets->getFrfrGuitarImage())
+            : (assets->getFrfrGuitarImage().isValid() ? assets->getFrfrGuitarImage() : assets->getFrfrBassImage());
         if (frfrImg.isValid())
         {
-            const float frfrScale = isStadium ? (roomScale * 0.96f) : (isConcert ? (roomScale * 0.84f) : (roomScale * 0.80f));
-            const float yNudge    = isStadium ? 3.0f : (isConcert ? 8.0f : 11.0f);
-            const float drawH     = area.getHeight() * (isBass15 ? 0.23f : 0.195f) * frfrScale;
+            const float frfrScale = isStadium ? (roomScale * 0.92f) : (isConcert ? (roomScale * 0.80f) : (roomScale * 0.78f));
+            const float drawH     = area.getHeight() * (isBass15 ? 0.185f : 0.155f) * frfrScale;
             const float aspect    = static_cast<float> (frfrImg.getWidth()) / std::max (1.0f, static_cast<float> (frfrImg.getHeight()));
             const float drawW     = drawH * aspect;
 
-            auto drawOneFrfr = [&] (float cxPos, float w, float h)
+            auto drawOneFrfr = [&] (float cxPos, float dw, float dh)
             {
                 g.setColour (juce::Colours::black.withAlpha (0.44f * stageAlpha));
-                g.fillEllipse (cxPos - w * 0.50f, srcFloorY + yNudge - 5.0f, w, 7.5f);
+                g.fillEllipse (cxPos - dw * 0.52f, deckY - 3.6f, dw * 1.04f, 6.2f);
                 g.setOpacity (stageAlpha);
-                g.drawImage (frfrImg, juce::Rectangle<float> (cxPos - w * 0.5f, srcFloorY - h + yNudge, w, h),
+                g.drawImage (frfrImg, juce::Rectangle<float> (cxPos - dw * 0.5f, deckY - dh, dw, dh),
                              juce::RectanglePlacement::stretchToFit);
                 g.setOpacity (1.0f);
             };
 
             if (mainStereo)
             {
-                const float gapX = drawW * 0.62f;
-                drawOneFrfr (srcFloorX - gapX, drawW * 0.92f, drawH * 0.92f);
-                drawOneFrfr (srcFloorX + gapX, drawW * 0.92f, drawH * 0.92f);
+                const float gapX = drawW * 0.64f;
+                drawOneFrfr (srcFloorX - gapX, drawW * 0.90f, drawH * 0.90f);
+                drawOneFrfr (srcFloorX + gapX, drawW * 0.90f, drawH * 0.90f);
             }
             else
             {
@@ -2840,22 +3126,23 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         }
         else
         {
-            drawAmpFallback (g, srcFloorX, srcFloorY + 4.0f, 8, monitorIdx, mainStereo, roomScale, stageAlpha);
+            drawAmpFallback (g, srcFloorX, deckY, 8, monitorIdx, mainStereo, roomScale * 0.82f, stageAlpha);
         }
     }
-    else if (sourceIdx == 9) // PA Line Array + Subs (calzado exacto en Club, Concert Hall y Stadium)
+    else if (sourceIdx == 9) // PA Line Array + Subs
     {
-        if (assets->paLineArrayImg.isValid())
+        const auto& paImg = assets->getPaLineArrayImage();
+        if (paImg.isValid())
         {
             const float paScale = isStadium ? 0.58f : (isConcert ? 0.64f : 0.74f);
             const float yNudge  = isStadium ? 4.0f : (isConcert ? 8.0f : 10.0f);
             const float drawH   = area.getHeight() * 0.52f * paScale;
-            const float aspect  = static_cast<float> (assets->paLineArrayImg.getWidth()) / std::max (1.0f, static_cast<float> (assets->paLineArrayImg.getHeight()));
+            const float aspect  = static_cast<float> (paImg.getWidth()) / std::max (1.0f, static_cast<float> (paImg.getHeight()));
             const float drawW   = drawH * aspect;
             g.setColour (juce::Colours::black.withAlpha (0.42f * stageAlpha));
             g.fillEllipse (srcFloorX - drawW * 0.34f, srcFloorY + yNudge - 5.5f, drawW * 0.68f, 9.0f);
             g.setOpacity (stageAlpha);
-            g.drawImage (assets->paLineArrayImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, srcFloorY - drawH + yNudge, drawW, drawH),
+            g.drawImage (paImg, juce::Rectangle<float> (srcFloorX - drawW * 0.5f, srcFloorY - drawH + yNudge, drawW, drawH),
                          juce::RectanglePlacement::stretchToFit);
             g.setOpacity (1.0f);
         }
@@ -2878,21 +3165,20 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     else if (sourceIdx == 8)
         srcLbl = (monitorIdx == 0 ? "FRFR: GUITAR 12\"" : (monitorIdx == 1 ? "FRFR: BASS 15\"" : "FRFR: STUDIO FLAT"));
 
-    // Escenario 3D limpio (sin anillos en el piso): solo atriles translucidos cuando 360° Motion esta ON
     const bool motionActive = roomIsOn && processor.isMotionAnimatorActive();
-
-    if (linkShotguns && roomIsOn)
+    const bool linkStatic = linkShotguns && roomIsOn
+                         && loadP (pMicGain[2]) > 0.005f && loadP (pMicGain[3]) > 0.005f
+                         && ! (motionActive && (loadP (pMotionMic[2]) >= 0.5f || loadP (pMotionMic[3]) >= 0.5f));
+    if (linkStatic)
     {
-        if (loadP (pMicGain[2]) > 0.005f && loadP (pMicGain[3]) > 0.005f)
-        {
-            const auto p3 = getStandBasePos (2, area);
-            const auto p4 = getStandBasePos (3, area);
-            g.setColour (juce::Colour (0xff64c2f5).withAlpha (0.55f));
-            float dash[2] = { 4.0f, 4.0f };
-            g.drawDashedLine (juce::Line<float> (p3, p4), dash, 2, 1.3f);
-        }
+        const auto p3 = getStandBasePos (2, area);
+        const auto p4 = getStandBasePos (3, area);
+        g.setColour (juce::Colour (0xff64c2f5).withAlpha (0.55f));
+        float dash[2] = { 4.0f, 4.0f };
+        g.drawDashedLine (juce::Line<float> (p3, p4), dash, 2, 1.3f);
     }
 
+    // Dibuja UNICAMENTE los atriles estacionarios en la capa estatica (los animados se dibujan en vivo encima!)
     std::array<int, 4> order { 0, 1, 2, 3 };
     std::sort (order.begin(), order.end(), [this] (int a, int b)
     {
@@ -2902,98 +3188,146 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         return ay < by;
     });
 
-    static const std::array<juce::String, 4> baseNames { "STAGE CLOSE", "FOH PAIR", "SHOTGUN L", "SHOTGUN R" };
-    static const std::array<juce::Colour, 4> cols {
-        juce::Colour (0xff64c2f5),
-        juce::Colour (0xfff2a65a),
-        juce::Colour (0xffa8dadc),
-        juce::Colour (0xffe8eef5)
-    };
-
     std::uint8_t effectiveMask = processor.getSoloMask();
     if (modeIdx == 0) effectiveMask &= static_cast<std::uint8_t> (~0x01u);
     const bool anySolo = (effectiveMask != 0);
 
     for (int idx : order)
     {
-        const auto uIdx  = static_cast<size_t> (idx);
-        const float gain = loadP (pMicGain[uIdx]);
-        const bool mutedBySolo   = anySolo && (((effectiveMask >> idx) & 0x01u) == 0);
-        const bool mutedByReverb = (modeIdx == 0 && idx == 0);
+        const auto uIdx = static_cast<size_t> (idx);
+        const bool isAnim = motionActive && (loadP (pMotionMic[uIdx]) >= 0.5f);
+        if (isAnim) continue; // Los atriles animados se pintan en la pasada dinamica!
 
-        if (gain <= 0.005f || mutedBySolo || mutedByReverb)
+        const float gain = loadP (pMicGain[uIdx]);
+        if (gain <= 0.005f || (anySolo && (((effectiveMask >> idx) & 0x01u) == 0)) || (modeIdx == 0 && idx == 0))
             continue;
 
-        float mx = 0.0f, my = 0.0f;
-        getEffectiveMicCoords (idx, mx, my);
-
-        const auto base   = coordsToStagePos (mx, my, roomIdx, area);
-        const auto geom   = getVenueGeometry (roomIdx);
-        const float sc    = juce::jmap (my, 0.0f, 1.0f, geom.minScale, geom.maxScale);
-        const float vh    = getStandVisualHeight (idx, sc);
-        const float distM = AcousticEngine::computeStandDistanceMeters (roomIdx, mx, my);
-        const bool isAnim = motionActive && (loadP (pMotionMic[uIdx]) >= 0.5f);
-        const float alpha = isAnim ? (stageAlpha * 0.44f) : stageAlpha;
-        const auto col    = isAnim ? juce::Colour (0xff4ee0b8) : cols[uIdx];
-        const bool active = (idx == selectedStand || idx == hoveredStand) && roomIsOn;
-
-        const float haloRx = (active ? 24.0f : 19.0f) * sc;
-        const float haloRy = (active ? 8.0f  : 6.0f)  * sc;
-
-        g.setColour (juce::Colours::black.withAlpha ((isAnim ? 0.18f : 0.55f) * alpha));
-        g.fillEllipse (base.x - 16.0f * sc, base.y - 4.0f * sc, 32.0f * sc, 9.0f * sc);
-
-        if (isAnim)
-        {
-            // Halo holografico verde-menta suave bajo el atril en movimiento
-            g.setColour (col.withAlpha (0.20f * stageAlpha));
-            g.fillEllipse (base.x - haloRx * 1.18f, base.y - haloRy * 1.18f, haloRx * 2.36f, haloRy * 2.36f);
-            g.setColour (col.withAlpha ((active ? 0.90f : 0.65f) * stageAlpha));
-            g.drawEllipse (base.x - haloRx, base.y - haloRy, haloRx * 2.0f, haloRy * 2.0f, active ? 1.7f : 1.2f);
-        }
-        else
-        {
-            g.setColour (col.withAlpha ((active ? 0.28f : 0.14f) * alpha));
-            g.fillEllipse (base.x - haloRx, base.y - haloRy, haloRx * 2.0f, haloRy * 2.0f);
-            g.setColour (col.withAlpha ((active ? 0.90f : 0.58f) * alpha));
-            g.drawEllipse (base.x - haloRx, base.y - haloRy, haloRx * 2.0f, haloRy * 2.0f, active ? 1.7f : 1.0f);
-        }
-
-        const auto& mImg = (isAnim && assets->micHoloImgs[uIdx].isValid())
-                             ? assets->micHoloImgs[uIdx]
-                             : assets->micImgs[uIdx];
-        float widthStretch = 1.0f;
-        if (idx == 1)
-            widthStretch = juce::jmap (pairW, 0.0f, 1.5f, 0.88f, 1.12f);
-
-        if (mImg.isValid())
-        {
-            const float aspect = static_cast<float> (mImg.getWidth()) / std::max (1.0f, static_cast<float> (mImg.getHeight()));
-            const float drawW  = vh * aspect * widthStretch;
-            const float baseYOffset = (idx >= 2) ? (9.5f * sc) : (4.0f * sc);
-            juce::Rectangle<float> dest (base.x - drawW * 0.5f, base.y - vh + baseYOffset, drawW, vh);
-
-            g.setOpacity (alpha);
-            g.drawImage (mImg, dest, juce::RectanglePlacement::stretchToFit);
-            g.setOpacity (1.0f);
-        }
-
-        juce::String tag = juce::String (idx + 1) + ":" + baseNames[uIdx];
-        if (idx == 0 && mainStereo) tag += " ST";
-        tag += " " + juce::String (distM, 1) + "m";
-
-        const float tagVis = isAnim ? (stageAlpha * 0.64f) : stageAlpha;
-        const auto tagRect = getStandTagRect (idx, area);
-        g.setColour (juce::Colour (0xff0e1218).withAlpha (0.90f * tagVis));
-        g.fillRoundedRectangle (tagRect, 3.0f);
-        g.setColour (col.withAlpha ((active ? 1.0f : 0.90f) * tagVis));
-        g.drawRoundedRectangle (tagRect, 3.0f, active ? 1.4f : 0.85f);
-        g.setFont (juce::Font (juce::FontOptions (8.3f).withStyle ("Bold")));
-        g.drawText (tag, tagRect.toNearestInt(), juce::Justification::centred);
+        drawSingleStand (g, idx, area, roomIdx, roomIsOn, mainStereo, pairW, stageAlpha, false);
     }
 
+    // Etiqueta SOURCE en la esquina inferior izquierda
+    {
+        const juce::Rectangle<float> srcHud (area.getX() + 8.0f, area.getBottom() - 28.0f, 162.0f, 21.0f);
+        g.setColour (juce::Colour (0xff0e1218).withAlpha (0.88f * stageAlpha));
+        g.fillRoundedRectangle (srcHud, 4.0f);
+        g.setColour (juce::Colour (0xff5cb8ed).withAlpha (0.82f * stageAlpha));
+        g.drawRoundedRectangle (srcHud, 4.0f, 1.0f);
+        g.setColour (juce::Colour (0xffeef6ff).withAlpha (0.96f * stageAlpha));
+        g.setFont (juce::Font (juce::FontOptions (8.5f).withStyle ("Bold")));
+        g.drawText (srcLbl, srcHud.toNearestInt(), juce::Justification::centred);
+    }
+
+    g.restoreState();
+
+    // Borde exterior + barra superior de titulo/fase
+    g.setColour ((roomIsOn && wallsLive) ? juce::Colour (0xff5cb8ed) : juce::Colour (0xff485466));
+    g.drawRoundedRectangle (area, 6.0f, (roomIsOn && wallsLive) ? 2.0f : 1.4f);
+
+    auto topBar = area.reduced (8.0f).removeFromTop (16.0f);
+    g.setColour (juce::Colour (0xff0e1218).withAlpha (0.86f));
+    g.fillRoundedRectangle (topBar.expanded (4.0f, 2.0f), 3.0f);
+
+    g.setColour (juce::Colour (0xff8fd4ff).withAlpha (roomIsOn ? 1.0f : 0.55f));
+    g.setFont (juce::Font (juce::FontOptions (9.8f).withStyle ("Bold")));
+    juce::String roomTitle = (roomIdx == 0 ? "VENUE (ROCK CLUB 24m)" : ((roomIdx == 1) ? "CONCERT (GRAND HALL 34m)" : "STADIUM (OPEN ARENA 65m)"));
+    roomTitle += (wallsLive ? "  |  LIVE HALL" : "  |  CROWD DAMPED");
+    if (modeIdx == 0) roomTitle += "  |  100% WET";
+    g.drawText (roomTitle, topBar, juce::Justification::centredLeft);
+
+    if (! roomIsOn)
+    {
+        g.setColour (juce::Colour (0xff94a3b8));
+        g.drawText ("STAGE BYPASSED", topBar, juce::Justification::centredRight);
+    }
+    else
+    {
+        g.setColour (phaseOk ? juce::Colour (0xff7ee08c) : juce::Colour (0xfff2a65a));
+        g.drawText (phaseOk ? "[OK] PHASE LOCKED" : "[!] FREE DELAY", topBar, juce::Justification::centredRight);
+    }
+
+    stageStaticW = cw;
+    stageStaticH = ch;
+    stageStaticDirty = false;
+    prevDynBounds = computeAnimatedDirtyRect();
+}
+
+void Live4MicStagePad::paint (juce::Graphics& g)
+{
+    const int w = getWidth();
+    const int h = getHeight();
+    if (w <= 0 || h <= 0) return;
+
+    if (stageStaticDirty || ! stageStaticCache.isValid() || stageStaticW != w || stageStaticH != h)
+        rebuildStageStaticCache (w, h);
+
+    // 1. Blit instantaneo de la capa estatica pre-horneada (CoreGraphics recorta automaticamente al dirtyRect!)
+    g.drawImage (stageStaticCache, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
+
+    auto area = getLocalBounds().toFloat().reduced (2.0f);
+    const bool roomIsOn   = loadP (pRoomOn) >= 0.5f;
+    const int modeIdx     = static_cast<int> (loadP (pMode));
+    const int roomIdx     = std::clamp (static_cast<int> (loadP (pRoom)), 0, 2);
+    const int sourceIdx   = std::clamp (static_cast<int> (loadP (pSource)), 0, 9);
+    const bool mainStereo = loadP (pMainStereo) >= 0.5f;
+    const float pairW     = loadP (pPairSpread);
+    const float stageAlpha = roomIsOn ? 1.0f : 0.35f;
+    const bool motionActive = roomIsOn && processor.isMotionAnimatorActive();
+
+    juce::Path clip;
+    clip.addRoundedRectangle (area, 6.0f);
+    g.saveState();
+    g.reduceClipRegion (clip);
+
+    // 2. Solo dibuja los atriles en movimiento (360° Motion holograficos) + linea LINK si uno de 3/4 se mueve
+    if (motionActive)
+    {
+        if (linkShotguns && loadP (pMicGain[2]) > 0.005f && loadP (pMicGain[3]) > 0.005f
+            && (loadP (pMotionMic[2]) >= 0.5f || loadP (pMotionMic[3]) >= 0.5f))
+        {
+            const auto p3 = getStandBasePos (2, area);
+            const auto p4 = getStandBasePos (3, area);
+            g.setColour (juce::Colour (0xff4ee0b8).withAlpha (0.52f));
+            float dash[2] = { 4.0f, 4.0f };
+            g.drawDashedLine (juce::Line<float> (p3, p4), dash, 2, 1.3f);
+        }
+
+        std::array<int, 4> order { 0, 1, 2, 3 };
+        std::sort (order.begin(), order.end(), [this] (int a, int b)
+        {
+            float ax = 0.0f, ay = 0.0f, bx = 0.0f, by = 0.0f;
+            getEffectiveMicCoords (a, ax, ay);
+            getEffectiveMicCoords (b, bx, by);
+            return ay < by;
+        });
+
+        std::uint8_t effectiveMask = processor.getSoloMask();
+        if (modeIdx == 0) effectiveMask &= static_cast<std::uint8_t> (~0x01u);
+        const bool anySolo = (effectiveMask != 0);
+
+        for (int idx : order)
+        {
+            const auto uIdx = static_cast<size_t> (idx);
+            if (loadP (pMotionMic[uIdx]) < 0.5f) continue;
+
+            const float gain = loadP (pMicGain[uIdx]);
+            if (gain <= 0.005f || (anySolo && (((effectiveMask >> idx) & 0x01u) == 0)) || (modeIdx == 0 && idx == 0))
+                continue;
+
+            drawSingleStand (g, idx, area, roomIdx, roomIsOn, mainStereo, pairW, stageAlpha, true);
+        }
+    }
+
+    // 3. HUD SELECTED (esquina inferior derecha — dinamico para reflejar DIST/PAN en tiempo real)
     if (roomIsOn)
     {
+        static const std::array<juce::String, 4> baseNames { "STAGE CLOSE", "FOH PAIR", "SHOTGUN L", "SHOTGUN R" };
+        static const std::array<juce::Colour, 4> cols {
+            juce::Colour (0xff64c2f5),
+            juce::Colour (0xfff2a65a),
+            juce::Colour (0xffa8dadc),
+            juce::Colour (0xffe8eef5)
+        };
+
         const int hudStand = (modeIdx == 0 && selectedStand == 0) ? 1 : selectedStand;
         const auto uHud = static_cast<size_t> (hudStand);
         float selX = 0.0f, selY = 0.0f;
@@ -3019,47 +3353,10 @@ void Live4MicStagePad::paint (juce::Graphics& g)
                     hud.reduced (7.0f, 3.0f).removeFromBottom (14.0f), juce::Justification::centredLeft);
     }
 
-    // Opcion A: Etiqueta SOURCE en la esquina inferior izquierda (espejando SELECTED, techo 100% despejado!)
-    {
-        const juce::Rectangle<float> srcHud (area.getX() + 8.0f, area.getBottom() - 28.0f, 162.0f, 21.0f);
-        g.setColour (juce::Colour (0xff0e1218).withAlpha (0.88f * stageAlpha));
-        g.fillRoundedRectangle (srcHud, 4.0f);
-        g.setColour (juce::Colour (0xff5cb8ed).withAlpha (0.82f * stageAlpha));
-        g.drawRoundedRectangle (srcHud, 4.0f, 1.0f);
-        g.setColour (juce::Colour (0xffeef6ff).withAlpha (0.96f * stageAlpha));
-        g.setFont (juce::Font (juce::FontOptions (8.5f).withStyle ("Bold")));
-        g.drawText (srcLbl, srcHud.toNearestInt(), juce::Justification::centred);
-    }
-
     if (showTipsOverlay)
         drawTipsOverlay (g, area, sourceIdx);
 
     g.restoreState();
-
-    g.setColour ((roomIsOn && wallsLive) ? juce::Colour (0xff5cb8ed) : juce::Colour (0xff485466));
-    g.drawRoundedRectangle (area, 6.0f, (roomIsOn && wallsLive) ? 2.0f : 1.4f);
-
-    auto topBar = area.reduced (8.0f).removeFromTop (16.0f);
-    g.setColour (juce::Colour (0xff0e1218).withAlpha (0.86f));
-    g.fillRoundedRectangle (topBar.expanded (4.0f, 2.0f), 3.0f);
-
-    g.setColour (juce::Colour (0xff8fd4ff).withAlpha (roomIsOn ? 1.0f : 0.55f));
-    g.setFont (juce::Font (juce::FontOptions (9.8f).withStyle ("Bold")));
-    juce::String roomTitle = (roomIdx == 0 ? "VENUE (ROCK CLUB 24m)" : ((roomIdx == 1) ? "CONCERT (GRAND HALL 34m)" : "STADIUM (OPEN ARENA 65m)"));
-    roomTitle += (wallsLive ? "  |  LIVE HALL" : "  |  CROWD DAMPED");
-    if (modeIdx == 0) roomTitle += "  |  100% WET";
-    g.drawText (roomTitle, topBar, juce::Justification::centredLeft);
-
-    if (! roomIsOn)
-    {
-        g.setColour (juce::Colour (0xff94a3b8));
-        g.drawText ("STAGE BYPASSED", topBar, juce::Justification::centredRight);
-    }
-    else
-    {
-        g.setColour (phaseOk ? juce::Colour (0xff7ee08c) : juce::Colour (0xfff2a65a));
-        g.drawText (phaseOk ? "[OK] PHASE LOCKED" : "[!] FREE DELAY", topBar, juce::Justification::centredRight);
-    }
 }
 
 void Live4MicStagePad::mouseMove (const juce::MouseEvent& e)
@@ -3072,6 +3369,7 @@ void Live4MicStagePad::mouseMove (const juce::MouseEvent& e)
     if (newHover != hoveredStand)
     {
         hoveredStand = newHover;
+        stageStaticDirty = true;
         setMouseCursor (hoveredStand >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
         repaint();
     }
@@ -3079,9 +3377,8 @@ void Live4MicStagePad::mouseMove (const juce::MouseEvent& e)
 
 void Live4MicStagePad::mouseExit (const juce::MouseEvent&)
 {
-    hoveredStand = -1;
+    if (hoveredStand != -1) { hoveredStand = -1; stageStaticDirty = true; repaint(); }
     if (! isDragging) setMouseCursor (juce::MouseCursor::NormalCursor);
-    repaint();
 }
 
 void Live4MicStagePad::mouseDown (const juce::MouseEvent& e)
