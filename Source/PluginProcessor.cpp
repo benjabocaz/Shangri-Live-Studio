@@ -74,6 +74,20 @@ ShangriLiveStudioProcessor::ShangriLiveStudioProcessor()
     pEqHighFreq      = apvts.getRawParameterValue ("eqHighFreq");
     pEqHigh          = apvts.getRawParameterValue ("eqHigh");
 
+    for (size_t m = 0; m < 3; ++m)
+    {
+        const juce::String pfx = "eqMic" + juce::String (static_cast<int> (m) + 2);
+        pMicEqOn[m]       = apvts.getRawParameterValue (pfx + "On");
+        pMicEqType[m]     = apvts.getRawParameterValue (pfx + "Type");
+        pMicEqHpf[m]      = apvts.getRawParameterValue (pfx + "Hpf");
+        pMicEqLowFreq[m]  = apvts.getRawParameterValue (pfx + "LowFreq");
+        pMicEqLow[m]      = apvts.getRawParameterValue (pfx + "Low");
+        pMicEqMidFreq[m]  = apvts.getRawParameterValue (pfx + "MidFreq");
+        pMicEqMid[m]      = apvts.getRawParameterValue (pfx + "Mid");
+        pMicEqHighFreq[m] = apvts.getRawParameterValue (pfx + "HighFreq");
+        pMicEqHigh[m]     = apvts.getRawParameterValue (pfx + "High");
+    }
+
     pCompOn          = apvts.getRawParameterValue ("compOn");
     pCompType        = apvts.getRawParameterValue ("compType");
     pCompThresh      = apvts.getRawParameterValue ("compThresh");
@@ -234,6 +248,28 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "eqHighFreq", "High Freq", juce::StringArray { "Pos 1 (Presence)", "Pos 2 (Sheen)", "Pos 3 (Classic)", "Pos 4 (Air)", "Pos 5 (Ultra)" }, 2));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("eqHigh", "High (dB)", -12.0f, 12.0f, 0.0f));
+
+    // EQ independiente por microfono ambiental (Mic 2: FOH, Mic 3: Shot L, Mic 4: Shot R — OFF = 0.0% CPU!)
+    for (int m = 2; m <= 4; ++m)
+    {
+        const juce::String pfx = "eqMic" + juce::String (m);
+        const juce::String lbl = "Mic " + juce::String (m) + " EQ ";
+        p.push_back (std::make_unique<juce::AudioParameterBool> (pfx + "On", lbl + "Power", false));
+        p.push_back (std::make_unique<juce::AudioParameterChoice> (
+            pfx + "Type", lbl + "Model", juce::StringArray {
+                "Neve 1073 (British)", "Pultec EQP-1A (Tube)", "API 550A (Punch)", "SSL 4000E (Clean)"
+            }, 0));
+        p.push_back (std::make_unique<juce::AudioParameterFloat> (pfx + "Hpf", lbl + "HPF (Hz)", 20.0f, 300.0f, 20.0f));
+        p.push_back (std::make_unique<juce::AudioParameterChoice> (
+            pfx + "LowFreq", lbl + "Low Freq", juce::StringArray { "Pos 1 (Sub)", "Pos 2 (Low)", "Pos 3 (Warm)", "Pos 4 (Upper)", "Pos 5 (Body)" }, 2));
+        p.push_back (std::make_unique<juce::AudioParameterFloat> (pfx + "Low", lbl + "Low (dB)", -12.0f, 12.0f, 0.0f));
+        p.push_back (std::make_unique<juce::AudioParameterChoice> (
+            pfx + "MidFreq", lbl + "Mid Freq", juce::StringArray { "Pos 1 (Low-Mid)", "Pos 2 (Warm-Mid)", "Pos 3 (Core)", "Pos 4 (Presence)", "Pos 5 (Bite)" }, 2));
+        p.push_back (std::make_unique<juce::AudioParameterFloat> (pfx + "Mid", lbl + "Mid (dB)", -12.0f, 12.0f, 0.0f));
+        p.push_back (std::make_unique<juce::AudioParameterChoice> (
+            pfx + "HighFreq", lbl + "High Freq", juce::StringArray { "Pos 1 (Presence)", "Pos 2 (Sheen)", "Pos 3 (Classic)", "Pos 4 (Air)", "Pos 5 (Ultra)" }, 2));
+        p.push_back (std::make_unique<juce::AudioParameterFloat> (pfx + "High", lbl + "High (dB)", -12.0f, 12.0f, 0.0f));
+    }
 
     // Compresor Principal + Compresor Paralelo
     p.push_back (std::make_unique<juce::AudioParameterBool> ("compOn", "Compressor Power", true));
@@ -727,8 +763,9 @@ void ShangriLiveStudioProcessor::updateFiltersAndChain (bool force)
     const float offAxisAngle = std::atan2 (std::abs (mic1X), 0.25f + mic1Y);
     const float offAxisNorm  = std::clamp (offAxisAngle / (juce::MathConstants<float>::pi * 0.42f), 0.0f, 1.0f);
 
-    if (force || srcIdx != lastSrcIdx || monIdx != lastMonIdx || mainSt != lastMainStereo
-        || std::abs (drvAmt - lastDrvAmt) > 0.002f || std::abs (offAxisNorm - lastOffAxis) > 0.01f)
+    const bool fullVoicingChanged = force || srcIdx != lastSrcIdx || monIdx != lastMonIdx
+                                 || mainSt != lastMainStereo || std::abs (drvAmt - lastDrvAmt) > 0.002f;
+    if (fullVoicingChanged)
     {
         monitorVoicing.configure (srcIdx == 3, monIdx, drvAmt, offAxisNorm);
         cabVoicing.configure (srcIdx, monIdx, drvAmt, offAxisNorm, mainSt);
@@ -737,6 +774,13 @@ void ShangriLiveStudioProcessor::updateFiltersAndChain (bool force)
         lastDrvAmt     = drvAmt;
         lastOffAxis    = offAxisNorm;
         lastMainStereo = mainSt;
+    }
+    else if (std::abs (offAxisNorm - lastOffAxis) > 0.015f)
+    {
+        // Solo recalcula los 2-3 filtros dependientes del angulo off-axis (clave cuando 360 Motion anima Mic 1!)
+        monitorVoicing.updateOffAxisOnly (offAxisNorm);
+        cabVoicing.updateOffAxisOnly (offAxisNorm);
+        lastOffAxis = offAxisNorm;
     }
 
     const int eqType      = static_cast<int> (loadParam (pEqType));
@@ -757,6 +801,30 @@ void ShangriLiveStudioProcessor::updateFiltersAndChain (bool force)
         lastEqType = eqType;
         lastLowF = lowFreqIdx; lastMidF = midFreqIdx; lastHighF = highFreqIdx;
         lastHpf = hpf; lastLow = low; lastMid = mid; lastHigh = high;
+    }
+
+    for (size_t m = 0; m < 3; ++m)
+    {
+        const bool  mOn    = loadParam (pMicEqOn[m]) >= 0.5f;
+        const int   mType  = static_cast<int> (loadParam (pMicEqType[m]));
+        const float mHpf   = loadParam (pMicEqHpf[m]);
+        const int   mLowF  = static_cast<int> (loadParam (pMicEqLowFreq[m]));
+        const float mLow   = loadParam (pMicEqLow[m]);
+        const int   mMidF  = static_cast<int> (loadParam (pMicEqMidFreq[m]));
+        const float mMid   = loadParam (pMicEqMid[m]);
+        const int   mHighF = static_cast<int> (loadParam (pMicEqHighFreq[m]));
+        const float mHigh  = loadParam (pMicEqHigh[m]);
+        auto& c = lastMicEq[m];
+
+        if (force || mOn != c.on
+            || (mOn && (mType != c.type || mLowF != c.lowF || mMidF != c.midF || mHighF != c.highF
+                     || std::abs (mHpf - c.hpf) > 0.05f || std::abs (mLow - c.low) > 0.01f
+                     || std::abs (mMid - c.mid) > 0.01f || std::abs (mHigh - c.high) > 0.01f)))
+        {
+            acousticEngine.updateMicEq (static_cast<int> (m) + 2, mOn, mType, mHpf, mLowF, mLow, mMidF, mMid, mHighF, mHigh);
+            c.on = mOn; c.type = mType; c.lowF = mLowF; c.midF = mMidF; c.highF = mHighF;
+            c.hpf = mHpf; c.low = mLow; c.mid = mMid; c.high = mHigh;
+        }
     }
 
     const int compType  = static_cast<int> (loadParam (pCompType));
@@ -912,6 +980,7 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     {
         buffer.clear();
         outputVuDb.store (-60.0f, std::memory_order_relaxed);
+        consoleChain.clearGr();
         return;
     }
 
