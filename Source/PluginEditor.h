@@ -267,7 +267,10 @@ private:
     int lastRoom = -1;
     int lastPlugMode = -1;
     bool lastActive = false;
+    bool lastPlaying = false;
     bool lastRev = false;
+    std::array<float, 4> lastAnimX { -9.0f, -9.0f, -9.0f, -9.0f };
+    std::array<float, 4> lastAnimY { -9.0f, -9.0f, -9.0f, -9.0f };
     std::uint8_t lastMicMask = 0;
     float lastDepthX = -1.0f, lastDepthY = -1.0f, lastStartDeg = -1.0f;
     std::array<float, 4> lastMicX { -9.0f, -9.0f, -9.0f, -9.0f };
@@ -484,6 +487,7 @@ private:
     void openIRFileChooser();
     void applyFactoryPreset (int idx);
     void updateSoloButtonsUI();
+    void syncUiPrefsFromState();
     void updateSelectedStandButtonsUI (int selIdx);
     void updateHqModeButtonText();
     void updateEqFreqLabelsForModel (int eqModelIdx);
@@ -532,6 +536,7 @@ private:
     int lastEqModelIdx = -1;
     int lastSourceForMonIdx = -1;
     bool lastHqBtnState = true;
+    std::uint32_t lastStateRevision = 0;
     bool lastMotionSyncState = true;
     int  lastMotionModeIdx = -1;
     int  lastMotionMirrorIdx = -1;
