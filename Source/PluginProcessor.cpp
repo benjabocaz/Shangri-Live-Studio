@@ -93,7 +93,7 @@ ShangriLiveStudioProcessor::ShangriLiveStudioProcessor()
     {
         const float ph = static_cast<float> (i) / static_cast<float> (MotionCurveEval::CustomPoints);
         float cx = 0.0f, cy = 0.0f;
-        MotionCurveEval::evaluatePreset (7, ph, cx, cy);
+        evaluateSpatialShape (10, ph, cx, cy);
         customCurveX[static_cast<size_t> (i)].store (cx, std::memory_order_relaxed);
         customCurveY[static_cast<size_t> (i)].store (cy, std::memory_order_relaxed);
     }
@@ -151,10 +151,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
         "motionMode", "Motion Space Mode", juce::StringArray { "LOCAL", "STAGE" }, 0));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "motionShape", "Motion Shape", juce::StringArray {
-            "Square", "Circle 360", "Triangle", "Line F-B", "Line L-R",
-            "Sine Wave", "Zig-Zag", "Infinity", "Lissajous", "Clover",
-            "Double Orbit", "Star", "Custom Draw"
-        }, 7));
+            "F-B Linear", "F-B Smooth", "L-R Pan", "Diagonal", "Swell Ramp",
+            "Stage Arch", "Hall Pendulum", "Circle 360", "Square", "V-Bloom",
+            "Infinity", "Organic Drift", "Custom Draw"
+        }, 5));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("motionMic1", "Motion Mic 1 (Close)", false));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("motionMic2", "Motion Mic 2 (FOH)",   true));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("motionMic3", "Motion Mic 3 (Shot L)", true));
@@ -292,11 +292,168 @@ void ShangriLiveStudioProcessor::getCustomMotionCurve (std::array<float, MotionC
     }
 }
 
+void ShangriLiveStudioProcessor::evaluateSpatialShape (int shapeIdx, float phase01, float& outX, float& outY) noexcept
+{
+    constexpr float twoPi = juce::MathConstants<float>::twoPi;
+    constexpr float pi    = juce::MathConstants<float>::pi;
+    const float ph = phase01 - std::floor (phase01);
+    const float a  = ph * twoPi;
+
+    // Helper: segmento poligonal cerrado con micro-redondeo suave en vertices (0 clics en Doppler!)
+    auto evalClosedPoly = [] (const std::pair<float, float>* pts, int count, float t01, float& ox, float& oy) noexcept
+    {
+        const float scaled = t01 * static_cast<float> (count);
+        const int seg      = static_cast<int> (scaled) % count;
+        const float f      = scaled - std::floor (scaled);
+        const int iPrev    = (seg + count - 1) % count;
+        const int iCurr    = seg;
+        const int iNext    = (seg + 1) % count;
+        const int iNext2   = (seg + 2) % count;
+
+        constexpr float r = 0.08f; // 8% corner blend for click-free Doppler turnarounds
+        if (f < r)
+        {
+            const float u = 0.5f + 0.5f * (f / r);
+            const float ax = pts[iPrev].first  + (pts[iCurr].first  - pts[iPrev].first)  * (1.0f - r);
+            const float ay = pts[iPrev].second + (pts[iCurr].second - pts[iPrev].second) * (1.0f - r);
+            const float bx = pts[iCurr].first;
+            const float by = pts[iCurr].second;
+            const float cx = pts[iCurr].first  + (pts[iNext].first  - pts[iCurr].first)  * r;
+            const float cy = pts[iCurr].second + (pts[iNext].second - pts[iCurr].second) * r;
+            const float om = 1.0f - u;
+            ox = om * om * ax + 2.0f * om * u * bx + u * u * cx;
+            oy = om * om * ay + 2.0f * om * u * by + u * u * cy;
+        }
+        else if (f > 1.0f - r)
+        {
+            const float u = 0.5f * ((f - (1.0f - r)) / r);
+            const float ax = pts[iCurr].first  + (pts[iNext].first  - pts[iCurr].first)  * (1.0f - r);
+            const float ay = pts[iCurr].second + (pts[iNext].second - pts[iCurr].second) * (1.0f - r);
+            const float bx = pts[iNext].first;
+            const float by = pts[iNext].second;
+            const float cx = pts[iNext].first  + (pts[iNext2].first  - pts[iNext].first)  * r;
+            const float cy = pts[iNext].second + (pts[iNext2].second - pts[iNext].second) * r;
+            const float om = 1.0f - u;
+            ox = om * om * ax + 2.0f * om * u * bx + u * u * cx;
+            oy = om * om * ay + 2.0f * om * u * by + u * u * cy;
+        }
+        else
+        {
+            ox = pts[iCurr].first  + (pts[iNext].first  - pts[iCurr].first)  * f;
+            oy = pts[iCurr].second + (pts[iNext].second - pts[iCurr].second) * f;
+        }
+    };
+
+    switch (std::clamp (shapeIdx, 0, 11))
+    {
+        case 0: // 01 F<->B LINEAR (velocidad constante con puntas redondeadas -> Microshift Doppler estable!)
+        {
+            outX = 0.0f;
+            // Onda triangular suave de -1 (Stage) a +1 (FOH) y vuelta a -1:
+            // tanh-rounded / quadratic turnarounds en los extremos para 0 clics de pitch
+            const float tri = (ph < 0.5f) ? (-1.0f + 4.0f * ph) : (3.0f - 4.0f * ph);
+            // Redondeo fino solo cerca de |tri| > 0.88 para suavizar el cambio de direccion
+            const float ab = std::abs (tri);
+            if (ab > 0.88f)
+            {
+                const float e = (ab - 0.88f) / 0.12f; // 0..1
+                const float smoothEnd = 0.88f + 0.12f * (e * (2.0f - e));
+                outY = (tri >= 0.0f) ? smoothEnd : -smoothEnd;
+            }
+            else
+            {
+                outY = tri;
+            }
+            break;
+        }
+        case 1: // 02 F<->B SMOOTH (senoidal suave -> Groove Room Breath & Comb Phaser)
+            outX = 0.0f;
+            outY = -std::cos (a);
+            break;
+
+        case 2: // 03 L<->R PAN (paneo fisico puro sin cambiar distancia)
+            outX = std::sin (a);
+            outY = 0.0f;
+            break;
+
+        case 3: // 04 DIAGONAL (Front-Left <-> Back-Right; forma X gigante en MIR:X!)
+        {
+            const float u = -std::cos (a);
+            outX = u;
+            outY = u;
+            break;
+        }
+        case 4: // 05 SWELL RAMP (85% avance lento Back->Front / 15% retorno suave)
+            outX = 0.0f;
+            if (ph < 0.85f)
+            {
+                const float u = ph / 0.85f;
+                // Aceleracion musical sutil del fondo (+1) hacia la cara (-1)
+                const float eased = 0.72f * u + 0.28f * (u * u);
+                outY = 1.0f - 2.0f * eased;
+            }
+            else
+            {
+                const float u = (ph - 0.85f) / 0.15f;
+                outY = -std::cos (u * pi); // -1 -> +1 suave sin clics
+            }
+            break;
+
+        case 5: // 06 STAGE ARCH (Centro seco/cercano arriba, extremos L/R profundos abajo)
+        {
+            const float x = -std::cos (a);
+            outX = x;
+            outY = -0.86f + 1.72f * (x * x);
+            break;
+        }
+        case 6: // 07 HALL PENDULUM (Extremos L/R cercanos y reposados, centro hundido en la sala)
+        {
+            const float x = -std::cos (a);
+            outX = x;
+            outY = 0.86f - 1.72f * (x * x);
+            break;
+        }
+        case 7: // 08 CIRCLE 360° (Orbita circular constante -> Doppler Fly-By / Leslie)
+            outX =  std::sin (a);
+            outY = -std::cos (a);
+            break;
+
+        case 8: // 09 SQUARE (Perimetro de 4 esquinas del trapezoide -> 4 escenas espaciales)
+        {
+            static constexpr std::pair<float, float> sq[4] {
+                { -0.94f, -0.92f }, {  0.94f, -0.92f },
+                {  0.94f,  0.92f }, { -0.94f,  0.92f }
+            };
+            evalClosedPoly (sq, 4, ph, outX, outY);
+            break;
+        }
+        case 9: // 10 V-BLOOM (Foco mono frontal -> abre a fondo ancho L/R -> vuelve a foco)
+        {
+            static constexpr std::pair<float, float> tri[3] {
+                {  0.00f, -0.92f },
+                {  0.94f,  0.88f },
+                { -0.94f,  0.88f }
+            };
+            evalClosedPoly (tri, 3, ph, outX, outY);
+            break;
+        }
+        case 10: // 11 INFINITY (Ocho horizontal: juega con profundidad a cada lado y cruza)
+            outX = std::sin (a);
+            outY = 0.72f * std::sin (2.0f * a);
+            break;
+
+        default: // 12 ORGANIC DRIFT (Lissajous asimetrica fluida -> Haas/Microshift humano sin LFO mecanico!)
+            outX = std::clamp (0.72f * std::sin (a) + 0.28f * std::sin (3.0f * a + 0.65f), -1.0f, 1.0f);
+            outY = std::clamp (0.68f * std::cos (2.0f * a - 0.45f) + 0.30f * std::sin (a + 1.15f), -1.0f, 1.0f);
+            break;
+    }
+}
+
 void ShangriLiveStudioProcessor::evaluateCurrentMotionShape (int shapeIdx, float phase01, float& outX, float& outY) const noexcept
 {
     if (shapeIdx < 12)
     {
-        MotionCurveEval::evaluatePreset (shapeIdx, phase01, outX, outY);
+        evaluateSpatialShape (shapeIdx, phase01, outX, outY);
         return;
     }
 
@@ -375,17 +532,20 @@ void ShangriLiveStudioProcessor::computeMotionTargetForStand (int standIdx, floa
             ry = -ry;
     }
 
+    const bool depthOnly = isDepthOnlyShape (shapeIdx);
+    const bool panOnly   = isPanOnlyShape   (shapeIdx);
+
     if (modeIdx == 1) // STAGE: recorre el trapezoide completo sin achatar nunca una esquina
     {
         const float spanX = depthX * 0.94f;
         const float spanY = depthY * 0.45f;
 
-        if (shapeIdx == 3) // Line F <-> B: conserva el carril L/R propio de cada mic, barre toda la profundidad!
+        if (depthOnly) // F-B Linear, F-B Smooth, Swell Ramp: conserva el carril L/R propio de cada mic
         {
             outX = baseX;
             outY = 0.50f + ry * spanY;
         }
-        else if (shapeIdx == 4) // Line L <-> R: conserva la profundidad propia de cada mic, barre de pared a pared!
+        else if (panOnly) // L-R Pan: conserva la profundidad propia de cada mic, barre de pared a pared
         {
             outX = rx * spanX;
             outY = baseY;
@@ -400,8 +560,8 @@ void ShangriLiveStudioProcessor::computeMotionTargetForStand (int standIdx, floa
     {
         const float spanX    = std::min (depthX * 0.85f, 0.94f);
         const float spanY    = std::min (depthY * 0.44f, 0.46f);
-        const float effSpanX = (shapeIdx == 3) ? 0.0f : spanX;
-        const float effSpanY = (shapeIdx == 4) ? 0.0f : spanY;
+        const float effSpanX = depthOnly ? 0.0f : spanX;
+        const float effSpanY = panOnly   ? 0.0f : spanY;
 
         const float cx = std::clamp (baseX, -0.96f + effSpanX, 0.96f - effSpanX);
         const float cy = std::clamp (baseY,  0.04f + effSpanY, 0.96f - effSpanY);
