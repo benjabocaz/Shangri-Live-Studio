@@ -472,6 +472,17 @@ private:
     juce::Rectangle<int> prevDynBounds;
 };
 
+//==============================================================================
+// ScaledCanvasRoot (Contenedor logico 1260x790 escalable suavemente tipo Safari)
+//==============================================================================
+class ScaledCanvasRoot : public juce::Component
+{
+public:
+    ScaledCanvasRoot() { setOpaque (true); }
+    std::function<void (juce::Graphics&)> onPaint;
+    void paint (juce::Graphics& g) override { if (onPaint) onPaint (g); }
+};
+
 class ShangriLiveStudioEditor : public juce::AudioProcessorEditor,
                                 private juce::Timer
 {
@@ -484,6 +495,7 @@ public:
 
 private:
     void timerCallback() override;
+    void layoutControls();
     void openIRFileChooser();
     void applyFactoryPreset (int idx);
     void updateSoloButtonsUI();
@@ -509,6 +521,7 @@ private:
     ShangriLiveStudioProcessor& audioProcessor;
     juce::SharedResourcePointer<SharedLiveAssets> assets;
     TouringMetalLookAndFeel metalLAF;
+    ScaledCanvasRoot canvasRoot;
     AnalogVuMeter vuMeter;
     Live4MicStagePad roomPad;
 
@@ -524,6 +537,7 @@ private:
 
     std::unique_ptr<juce::FileChooser> fileChooser;
     bool stageExpanded = false;
+    float lastSavedUiScale = 1.0f;
     int rightPanelTab = 0; // 0: ECHO CHAMBERS, 1: 360° MOTION
     int activeEqSlot = 0;  // 0: MAIN, 1: MIC 2 (FOH), 2: MIC 3 (SHOT L), 3: MIC 4 (SHOT R)
     bool isSwitchingEqSlot = false;
