@@ -208,5 +208,9 @@ private:
     bool lastScLink = false, lastScFilter = false;
     bool lastHqMode = true;
 
+    // Smart Auto-Sleep en silencios (0.0% CPU en pistas en reposo; jamas corta colas ni preview 360!)
+    int  silentSamplesCount = 0;
+    bool isSleeping = false;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ShangriLiveStudioProcessor)
 };
