@@ -47,6 +47,8 @@ public:
 
     // 360° Motion Animator: telemetria lock-free (Audio -> UI) y curva Custom Draw (UI -> Audio)
     bool isMotionAnimatorActive() const noexcept { return motionVisActive.load (std::memory_order_relaxed); }
+    bool isHostPlaying() const noexcept          { return hostPlayingAtomic.load (std::memory_order_relaxed); }
+    std::uint32_t getStateRevision() const noexcept { return stateRevision.load (std::memory_order_relaxed); }
     float getMotionPhase() const noexcept        { return motionPhaseAtomic.load (std::memory_order_relaxed); }
     void getAnimatedMicPos (int standIdx, float& outX, float& outY) const noexcept
     {
@@ -199,6 +201,8 @@ private:
 
     // Telemetria lock-free hacia la UI
     std::atomic<bool>  motionVisActive { false };
+    std::atomic<bool>  hostPlayingAtomic { false };
+    std::atomic<std::uint32_t> stateRevision { 0 };
     std::atomic<float> motionPhaseAtomic { 0.0f };
     std::array<std::atomic<float>, 4> animMicX {}, animMicY {};
 
