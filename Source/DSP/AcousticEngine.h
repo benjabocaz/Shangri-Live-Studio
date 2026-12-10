@@ -530,31 +530,30 @@ public:
         d0V.store (dArr);
         d1V.store (dArr + 4);
 
-        // 2. Lectura interpolada lineal de las 8 lineas contiguas
-        alignas(16) float s0Arr[NumLines];
-        alignas(16) float s1Arr[NumLines];
-        alignas(16) float fracArr[NumLines];
-
+        // 2. Lectura interpolada Hermite cubica de 4 puntos en SIMD4 (preserva agudos >10 kHz)
+        alignas(16) float sm1Arr[NumLines], s0Arr[NumLines], s1Arr[NumLines], s2Arr[NumLines], fracArr[NumLines];
         const float* basePtr = storage.data();
         const size_t wp = writePos;
 
         for (size_t i = 0; i < NumLines; ++i)
         {
-            const float d = dArr[i];
+            const float d = std::max (2.0f, dArr[i]);
             const auto dInt = static_cast<size_t> (d);
             fracArr[i] = d - static_cast<float> (dInt);
             const size_t m = lineMask[i];
             const float* line = basePtr + lineOffset[i];
-            const size_t idx0 = (wp - dInt) & m;
-            const size_t idx1 = (idx0 - 1) & m;
-            s0Arr[i] = line[idx0];
-            s1Arr[i] = line[idx1];
+            const size_t idx0  = (wp - dInt) & m;
+            const size_t idxM1 = (idx0 + 1) & m;
+            const size_t idx1  = (idx0 - 1) & m;
+            const size_t idx2  = (idx1 - 1) & m;
+            sm1Arr[i] = line[idxM1];
+            s0Arr[i]  = line[idx0];
+            s1Arr[i]  = line[idx1];
+            s2Arr[i]  = line[idx2];
         }
 
-        const F4 frac0 = F4::load (fracArr);
-        const F4 frac1 = F4::load (fracArr + 4);
-        const F4 samp0 = F4::fma (frac0, F4::sub (F4::load (s1Arr),     F4::load (s0Arr)),     F4::load (s0Arr));
-        const F4 samp1 = F4::fma (frac1, F4::sub (F4::load (s1Arr + 4), F4::load (s0Arr + 4)), F4::load (s0Arr + 4));
+        const F4 samp0 = hermite4 (F4::load (sm1Arr),     F4::load (s0Arr),     F4::load (s1Arr),     F4::load (s2Arr),     F4::load (fracArr));
+        const F4 samp1 = hermite4 (F4::load (sm1Arr + 4), F4::load (s0Arr + 4), F4::load (s1Arr + 4), F4::load (s2Arr + 4), F4::load (fracArr + 4));
 
         // 3. Damping LP + Low-Decay HP + DC Blocker + Ganancia RT60 en SIMD4
         F4 lp0 = F4::fma (samp0, oneMinusDamp, F4::mul (F4::load (lpState.data()),     dampV));
@@ -612,9 +611,44 @@ public:
         outR = 0.32f * (delArr[1] - delArr[2] + delArr[4] - delArr[7]);
     }
 
-    // Version por bloque (64 muestras): mantiene los 10 vectores SIMD4 en registros CPU sin trafico RAM!
+    // Version por bloque (64 muestras): mantiene vectores SIMD4 en registros CPU + Hermite cubica 4-pt!
     inline void processBlock (const float* inLBuf, const float* inRBuf,
                               float* outLBuf, float* outRBuf, int numSamples) noexcept
+    {
+        processBlockImpl<false> (inLBuf, inRBuf, outLBuf, outRBuf, nullptr, nullptr, nullptr, nullptr, numSamples);
+    }
+
+    // Salidas 6-vias estrictamente ortogonales y balanceadas L/R para separar 1:MAIN, 2:ROOM/FOH y 3/4:FAR/SHOT
+    inline void processBlockMultiTap (const float* inLBuf, const float* inRBuf,
+                                      float* mainLBuf, float* mainRBuf,
+                                      float* roomLBuf, float* roomRBuf,
+                                      float* farLBuf,  float* farRBuf,
+                                      int numSamples) noexcept
+    {
+        processBlockImpl<true> (inLBuf, inRBuf, mainLBuf, mainRBuf, roomLBuf, roomRBuf, farLBuf, farRBuf, numSamples);
+    }
+
+private:
+    static inline Simd4::Float4 hermite4 (Simd4::Float4 ym1, Simd4::Float4 y0,
+                                          Simd4::Float4 y1,  Simd4::Float4 y2,
+                                          Simd4::Float4 t) noexcept
+    {
+        using F4 = Simd4::Float4;
+        const F4 half = F4::set1 (0.5f);
+        const F4 c1   = F4::mul (half, F4::sub (y1, ym1));
+        const F4 c2   = F4::sub (F4::fma (F4::set1 (2.0f), y1, F4::sub (ym1, F4::mul (F4::set1 (2.5f), y0))),
+                                 F4::mul (half, y2));
+        const F4 c3   = F4::fma (F4::set1 (1.5f), F4::sub (y0, y1),
+                                 F4::mul (half, F4::sub (y2, ym1)));
+        return F4::fma (F4::fma (F4::fma (c3, t, c2), t, c1), t, y0);
+    }
+
+    template <bool MultiTap>
+    inline void processBlockImpl (const float* inLBuf, const float* inRBuf,
+                                  float* mainLBuf, float* mainRBuf,
+                                  float* roomLBuf, float* roomRBuf,
+                                  float* farLBuf,  float* farRBuf,
+                                  int numSamples) noexcept
     {
         if (numSamples <= 0) return;
 
@@ -659,8 +693,10 @@ public:
         std::uint32_t lRng = rngState;
 
         alignas(16) float dArr[NumLines];
+        alignas(16) float sm1Arr[NumLines];
         alignas(16) float s0Arr[NumLines];
         alignas(16) float s1Arr[NumLines];
+        alignas(16) float s2Arr[NumLines];
         alignas(16) float fracArr[NumLines];
         alignas(16) float wrArr[NumLines];
         alignas(16) float delArr[NumLines];
@@ -697,21 +733,23 @@ public:
 
             for (size_t i = 0; i < NumLines; ++i)
             {
-                const float d = dArr[i];
+                const float d = std::max (2.0f, dArr[i]);
                 const auto dInt = static_cast<size_t> (d);
                 fracArr[i] = d - static_cast<float> (dInt);
                 const size_t m = lineMask[i];
                 const float* line = basePtr + lineOffset[i];
-                const size_t idx0 = (wp - dInt) & m;
-                const size_t idx1 = (idx0 - 1) & m;
-                s0Arr[i] = line[idx0];
-                s1Arr[i] = line[idx1];
+                const size_t idx0  = (wp - dInt) & m;
+                const size_t idxM1 = (idx0 + 1) & m;
+                const size_t idx1  = (idx0 - 1) & m;
+                const size_t idx2  = (idx1 - 1) & m;
+                sm1Arr[i] = line[idxM1];
+                s0Arr[i]  = line[idx0];
+                s1Arr[i]  = line[idx1];
+                s2Arr[i]  = line[idx2];
             }
 
-            const F4 frac0 = F4::load (fracArr);
-            const F4 frac1 = F4::load (fracArr + 4);
-            const F4 samp0 = F4::fma (frac0, F4::sub (F4::load (s1Arr),     F4::load (s0Arr)),     F4::load (s0Arr));
-            const F4 samp1 = F4::fma (frac1, F4::sub (F4::load (s1Arr + 4), F4::load (s0Arr + 4)), F4::load (s0Arr + 4));
+            const F4 samp0 = hermite4 (F4::load (sm1Arr),     F4::load (s0Arr),     F4::load (s1Arr),     F4::load (s2Arr),     F4::load (fracArr));
+            const F4 samp1 = hermite4 (F4::load (sm1Arr + 4), F4::load (s0Arr + 4), F4::load (s1Arr + 4), F4::load (s2Arr + 4), F4::load (fracArr + 4));
 
             lp0 = F4::fma (samp0, oneMinusDamp, F4::mul (lp0, dampV));
             lp1 = F4::fma (samp1, oneMinusDamp, F4::mul (lp1, dampV));
@@ -747,8 +785,15 @@ public:
 
             del0.store (delArr);
             del1.store (delArr + 4);
-            outLBuf[n] = 0.32f * (delArr[0] - delArr[3] + delArr[5] - delArr[6]);
-            outRBuf[n] = 0.32f * (delArr[1] - delArr[2] + delArr[4] - delArr[7]);
+            mainLBuf[n] = 0.32f * ( delArr[0] - delArr[3] + delArr[5] - delArr[6]);
+            mainRBuf[n] = 0.32f * ( delArr[1] - delArr[2] + delArr[4] - delArr[7]);
+            if constexpr (MultiTap)
+            {
+                roomLBuf[n] = 0.32f * (-delArr[0] - delArr[2] + delArr[5] + delArr[7]);
+                roomRBuf[n] = 0.32f * (-delArr[1] - delArr[3] + delArr[4] + delArr[6]);
+                farLBuf[n]  = 0.32f * (-delArr[1] + delArr[3] + delArr[4] - delArr[6]);
+                farRBuf[n]  = 0.32f * (-delArr[0] + delArr[2] + delArr[5] - delArr[7]);
+            }
         }
 
         ph0.store  (lfoPhase.data());     ph1.store  (lfoPhase.data() + 4);
@@ -762,8 +807,6 @@ public:
         rwCountdown = lRwCd;
         rngState    = lRng;
     }
-
-private:
     static inline Simd4::Float4 hadamard4 (Simd4::Float4 x) noexcept
     {
         using F4 = Simd4::Float4;
@@ -1563,7 +1606,7 @@ public:
         float* mainTapR = captureMainTap ? mainTapOut->getWritePointer (1) : nullptr;
 
         constexpr int kChunk = 64;
-        const float maxErD = static_cast<float> (erBufSize > static_cast<size_t> (kChunk + 8) ? (erBufSize - kChunk - 4) : 4);
+        const float maxErD = static_cast<float> (erBufSize > static_cast<size_t> (kChunk + 10) ? (erBufSize - kChunk - 6) : 4);
 
         // Acota todos los retardos objetivo 1 sola vez por bloque -> garantiza lectura segura sin std::clamp por muestra!
         for (size_t s = 0; s < 4; ++s)
@@ -1610,13 +1653,45 @@ public:
             const size_t i1 = (i0 - 1) & lMask;
             return buf[i0] + t.frac * (buf[i1] - buf[i0]);
         };
+        auto readTapHermite = [lMask = erMask] (const float* buf, size_t wPos, StaticTap t) noexcept -> float
+        {
+            if (t.dInt == 0)
+            {
+                const size_t i0 = wPos & lMask;
+                const size_t i1 = (i0 - 1) & lMask;
+                return buf[i0] + t.frac * (buf[i1] - buf[i0]);
+            }
+            const size_t i0  = (wPos - t.dInt) & lMask;
+            const size_t im1 = (i0 + 1) & lMask;
+            const size_t i1  = (i0 - 1) & lMask;
+            const size_t i2  = (i1 - 1) & lMask;
+            const float ym1 = buf[im1], y0 = buf[i0], y1 = buf[i1], y2 = buf[i2];
+            const float c1 = 0.5f * (y1 - ym1);
+            const float c2 = ym1 - 2.5f * y0 + 2.0f * y1 - 0.5f * y2;
+            const float c3 = 0.5f * (y2 - ym1) + 1.5f * (y0 - y1);
+            return ((c3 * t.frac + c2) * t.frac + c1) * t.frac + y0;
+        };
+        // Hermite cubica 4-pt segura (d < 1.0 usa lineal -> 0.000 ms exacto en PHASE SAFE, 0 clics!)
         auto readFracFast = [lMask = erMask] (const float* buf, size_t wPos, float d) noexcept -> float
         {
+            if (d < 1.0f)
+            {
+                const float frac = std::max (0.0f, d);
+                const size_t i0 = wPos & lMask;
+                const size_t i1 = (i0 - 1) & lMask;
+                return buf[i0] + frac * (buf[i1] - buf[i0]);
+            }
             const auto dInt = static_cast<size_t> (d);
-            const float frac = d - static_cast<float> (dInt);
-            const size_t i0 = (wPos - dInt) & lMask;
-            const size_t i1 = (i0 - 1) & lMask;
-            return buf[i0] + frac * (buf[i1] - buf[i0]);
+            const float t = d - static_cast<float> (dInt);
+            const size_t i0  = (wPos - dInt) & lMask;
+            const size_t im1 = (i0 + 1) & lMask;
+            const size_t i1  = (i0 - 1) & lMask;
+            const size_t i2  = (i1 - 1) & lMask;
+            const float ym1 = buf[im1], y0 = buf[i0], y1 = buf[i1], y2 = buf[i2];
+            const float c1 = 0.5f * (y1 - ym1);
+            const float c2 = ym1 - 2.5f * y0 + 2.0f * y1 - 0.5f * y2;
+            const float c3 = 0.5f * (y2 - ym1) + 1.5f * (y0 - y1);
+            return ((c3 * t + c2) * t + c1) * t + y0;
         };
 
         std::array<StaticTap, 8> stEr2Tap {};
@@ -1696,6 +1771,10 @@ public:
         alignas(16) float fdnInBufR[kChunk];
         alignas(16) float fdnOutBufL[kChunk];
         alignas(16) float fdnOutBufR[kChunk];
+        alignas(16) float fdnRoomOutL[kChunk];
+        alignas(16) float fdnRoomOutR[kChunk];
+        alignas(16) float fdnFarOutL[kChunk];
+        alignas(16) float fdnFarOutR[kChunk];
         alignas(16) float dryRefBuf[kChunk];
         alignas(16) float normBuf[kChunk];
 
@@ -1783,12 +1862,20 @@ public:
             if (needRoomFdn)
             {
                 roomDiffuser.processStereoBlock (fdnInBufL, fdnInBufR, chunk, roomDiffAmt);
-                roomFdn.processBlock (fdnInBufL, fdnInBufR, fdnOutBufL, fdnOutBufR, chunk);
+                roomFdn.processBlockMultiTap (fdnInBufL, fdnInBufR,
+                                              fdnOutBufL, fdnOutBufR,
+                                              fdnRoomOutL, fdnRoomOutR,
+                                              fdnFarOutL, fdnFarOutR, chunk);
             }
             else
             {
-                std::memset (fdnOutBufL, 0, static_cast<size_t> (chunk) * sizeof (float));
-                std::memset (fdnOutBufR, 0, static_cast<size_t> (chunk) * sizeof (float));
+                const size_t clrBytes = static_cast<size_t> (chunk) * sizeof (float);
+                std::memset (fdnOutBufL,  0, clrBytes);
+                std::memset (fdnOutBufR,  0, clrBytes);
+                std::memset (fdnRoomOutL, 0, clrBytes);
+                std::memset (fdnRoomOutR, 0, clrBytes);
+                std::memset (fdnFarOutL,  0, clrBytes);
+                std::memset (fdnFarOutR,  0, clrBytes);
             }
 
             // Actualiza pesos escalares suaves (air/lat/dirW/ambW) 1 vez por bloque de 64 muestras (~1.3 ms)
@@ -1827,8 +1914,12 @@ public:
 
                 const float er2L = er2BufL[k];
                 const float er2R = er2BufR[k];
-                const float fdnL = fdnOutBufL[k];
-                const float fdnR = fdnOutBufR[k];
+                const float fdnL     = fdnOutBufL[k];
+                const float fdnR     = fdnOutBufR[k];
+                const float fdnRoomL = fdnRoomOutL[k];
+                const float fdnRoomR = fdnRoomOutR[k];
+                const float fdnFarL  = fdnFarOutL[k];
+                const float fdnFarR  = fdnFarOutR[k];
                 const size_t wp  = erWritePos;
 
                 float mL = 0.0f, mR = 0.0f;
@@ -1856,8 +1947,8 @@ public:
                     const float mainAirCoeff = stAirC[0];
                     const float latScale     = stLatScale[0];
 
-                    float dirL = mainProxShelf.processSample (0, mv0 ? readFracFast (erBufL, wp, smDelay[0]) : readTap (erBufL, wp, stDelTap[0]));
-                    float dirR = mainProxShelf.processSample (1, mv0 ? readFracFast (erBufR, wp, smDelay[0]) : readTap (erBufR, wp, stDelTap[0]));
+                    float dirL = mainProxShelf.processSample (0, mv0 ? readFracFast (erBufL, wp, smDelay[0]) : readTapHermite (erBufL, wp, stDelTap[0]));
+                    float dirR = mainProxShelf.processSample (1, mv0 ? readFracFast (erBufR, wp, smDelay[0]) : readTapHermite (erBufR, wp, stDelTap[0]));
 
                     mainAirLpL = dirL * (1.0f - mainAirCoeff) + mainAirLpL * mainAirCoeff;
                     mainAirLpR = dirR * (1.0f - mainAirCoeff) + mainAirLpR * mainAirCoeff;
@@ -1934,8 +2025,8 @@ public:
                     const float pairAirCoeff = stAirC[1];
                     const float latScale     = stLatScale[1];
 
-                    float dirL = mv1 ? readFracFast (erBufL, wp, smDelay[1]) : readTap (erBufL, wp, stDelTap[1]);
-                    float dirR = mv1 ? readFracFast (erBufR, wp, smDelay[1]) : readTap (erBufR, wp, stDelTap[1]);
+                    float dirL = mv1 ? readFracFast (erBufL, wp, smDelay[1]) : readTapHermite (erBufL, wp, stDelTap[1]);
+                    float dirR = mv1 ? readFracFast (erBufR, wp, smDelay[1]) : readTapHermite (erBufR, wp, stDelTap[1]);
 
                     airLpL = dirL * (1.0f - pairAirCoeff) + airLpL * pairAirCoeff;
                     airLpR = dirR * (1.0f - pairAirCoeff) + airLpR * pairAirCoeff;
@@ -1980,8 +2071,8 @@ public:
                     standErLpL[1] = rawF8_L * oneMinusErDamp + standErLpL[1] * erDampCoeff;
                     standErLpR[1] = rawF8_R * oneMinusErDamp + standErLpR[1] * erDampCoeff;
 
-                    float rL = latL + (standErLpL[1] * 0.78f + fdnL * 0.94f) * fig8AmbW;
-                    float rR = latR + (standErLpR[1] * 0.78f + fdnR * 0.94f) * fig8AmbW;
+                    float rL = latL + (standErLpL[1] * 0.78f + fdnRoomL * 0.94f) * fig8AmbW;
+                    float rR = latR + (standErLpR[1] * 0.78f + fdnRoomR * 0.94f) * fig8AmbW;
 
                     if (doPhaseSafe)
                     {
@@ -2028,7 +2119,7 @@ public:
 
                     float dirMonoL;
                     if (! mv2 && doPhaseSafe)
-                        dirMonoL = 0.65f * readTap (erBufL, wp, stDelTap[2]) + 0.35f * readTap (erBufR, wp, stDelTap[2]);
+                        dirMonoL = 0.65f * readTapHermite (erBufL, wp, stDelTap[2]) + 0.35f * readTapHermite (erBufR, wp, stDelTap[2]);
                     else
                     {
                         const float modL = doPhaseSafe ? 0.0f : (AnalogDspFast::fastSin (lfoPhaseL) * modDepthSamps);
@@ -2060,7 +2151,7 @@ public:
                     const float rawEr2 = (erSide2 + erVert2 + erBack2) * wallRef + er2L;
                     standErLpL[2] = rawEr2 * oneMinusErDamp + standErLpL[2] * erDampCoeff;
 
-                    const float rL = latL + (standErLpL[2] * 0.76f + fdnL * 0.98f) * farAmbW;
+                    const float rL = latL + (standErLpL[2] * 0.76f + fdnFarL * 0.98f) * farAmbW;
                     float capsuleL = dirMonoL * farDirW + rL;
 
                     if (doPhaseSafe)
@@ -2101,7 +2192,7 @@ public:
 
                     float dirMonoR;
                     if (! mv3 && doPhaseSafe)
-                        dirMonoR = 0.35f * readTap (erBufL, wp, stDelTap[3]) + 0.65f * readTap (erBufR, wp, stDelTap[3]);
+                        dirMonoR = 0.35f * readTapHermite (erBufL, wp, stDelTap[3]) + 0.65f * readTapHermite (erBufR, wp, stDelTap[3]);
                     else
                     {
                         const float modR = doPhaseSafe ? 0.0f : (AnalogDspFast::fastSin (lfoPhaseR) * modDepthSamps);
@@ -2133,7 +2224,7 @@ public:
                     const float rawEr3 = (erSide3 + erVert3 + erBack3) * wallRef + er2R;
                     standErLpR[3] = rawEr3 * oneMinusErDamp + standErLpR[3] * erDampCoeff;
 
-                    const float rR = latR + (standErLpR[3] * 0.76f + fdnR * 0.98f) * farAmbW;
+                    const float rR = latR + (standErLpR[3] * 0.76f + fdnFarR * 0.98f) * farAmbW;
                     float capsuleR = dirMonoR * farDirW + rR;
 
                     if (doPhaseSafe)
@@ -2651,12 +2742,24 @@ private:
 
     inline float readFracPtr (const float* buf, float delaySamples) const noexcept
     {
-        const float d = std::clamp (delaySamples, 0.0f, static_cast<float> (erBufSize > 72 ? (erBufSize - 68) : 4));
+        const float d = std::clamp (delaySamples, 0.0f, static_cast<float> (erBufSize > 74 ? (erBufSize - 70) : 4));
+        if (d < 1.0f)
+        {
+            const size_t idx0 = erWritePos & erMask;
+            const size_t idx1 = (idx0 - 1) & erMask;
+            return buf[idx0] + d * (buf[idx1] - buf[idx0]);
+        }
         const auto dInt = static_cast<size_t> (d);
-        const float frac = d - static_cast<float> (dInt);
-        const size_t idx0 = (erWritePos - dInt) & erMask;
-        const size_t idx1 = (idx0 - 1) & erMask;
-        return buf[idx0] + frac * (buf[idx1] - buf[idx0]);
+        const float t = d - static_cast<float> (dInt);
+        const size_t idx0  = (erWritePos - dInt) & erMask;
+        const size_t idxM1 = (idx0 + 1) & erMask;
+        const size_t idx1  = (idx0 - 1) & erMask;
+        const size_t idx2  = (idx1 - 1) & erMask;
+        const float ym1 = buf[idxM1], y0 = buf[idx0], y1 = buf[idx1], y2 = buf[idx2];
+        const float c1 = 0.5f * (y1 - ym1);
+        const float c2 = ym1 - 2.5f * y0 + 2.0f * y1 - 0.5f * y2;
+        const float c3 = 0.5f * (y2 - ym1) + 1.5f * (y0 - y1);
+        return ((c3 * t + c2) * t + c1) * t + y0;
     }
 
     inline float readChEr (float delaySamples) const noexcept
