@@ -85,7 +85,7 @@ public:
 
     // Gestor de Presets y Packs (.shpreset en ~/Library/Audio/Presets/Ben Bocaz Audio/Shangri-Live Studio)
     static juce::File getPresetsRootFolder();
-    bool savePresetToFile (const juce::File& file) const;
+    bool savePresetToFile (const juce::File& file);
     bool loadPresetFromFile (const juce::File& file, bool keepIoGains);
 
     // undoManager DEBE declararse antes que apvts para orden de construccion/destruccion seguro
@@ -233,6 +233,7 @@ private:
     std::atomic<bool>  motionVisActive { false };
     std::atomic<bool>  hostPlayingAtomic { false };
     std::atomic<std::uint32_t> stateRevision { 0 };
+    std::atomic<bool> needsFilterRefresh { false };
     std::atomic<float> motionPhaseAtomic { 0.0f };
     std::array<std::atomic<float>, 4> animMicX {}, animMicY {};
 
