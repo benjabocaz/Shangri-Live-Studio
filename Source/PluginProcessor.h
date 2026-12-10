@@ -61,6 +61,9 @@ public:
     void getCustomMotionCurve (std::array<float, MotionCurveEval::CustomPoints>& xs,
                                std::array<float, MotionCurveEval::CustomPoints>& ys) const noexcept;
     void evaluateCurrentMotionShape (int shapeIdx, float phase01, float& outX, float& outY) const noexcept;
+    static void evaluateSpatialShape (int shapeIdx, float phase01, float& outX, float& outY) noexcept;
+    static bool isDepthOnlyShape (int shapeIdx) noexcept { return shapeIdx == 0 || shapeIdx == 1 || shapeIdx == 4; }
+    static bool isPanOnlyShape   (int shapeIdx) noexcept { return shapeIdx == 2; }
 
     juce::AudioProcessorValueTreeState apvts;
 
