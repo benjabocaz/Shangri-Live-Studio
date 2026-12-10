@@ -521,6 +521,7 @@ private:
     void openIRFileChooser();
     void applyFactoryPreset (int idx);
     void rebuildPresetMenu (const juce::String& selectPathOrEmpty = {}, int selectFactoryIdx = -1);
+    void syncPresetBoxSelectionOnly (const juce::String& selectPathOrEmpty, int selectFactoryIdx);
     void selectPresetByMenuId (int menuId);
     void stepPreset (int delta);
     void showPresetPackMenu();
