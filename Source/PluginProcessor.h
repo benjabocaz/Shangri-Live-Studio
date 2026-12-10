@@ -79,7 +79,7 @@ private:
 
     void updateFiltersAndChain (bool force = false);
     void processSourceVoicingStage (juce::AudioBuffer<float>& buffer, bool roomOn);
-    void updateMotionAnimator (int numSamples);
+    void updateMotionAnimator (int numSamples, bool signalActive);
     void processRoomStage (juce::AudioBuffer<float>& buffer, int modeIdx, bool roomOn, juce::AudioBuffer<float>* mainTapOut = nullptr);
     void processConsoleStage (juce::AudioBuffer<float>& buffer, bool hqMode);
     void processLiveFxStage (const juce::AudioBuffer<float>& feedBuffer,
@@ -194,6 +194,7 @@ private:
 
     // Estado interno del 360° Motion Animator (100% hilo de audio, lock-free!)
     double motionFreePhase = 0.0;
+    double monitorFreePhase = 0.0;
     double lastHostPpq = 0.0;
     bool   wasHostPlaying = false;
     float  motionBlend = 0.0f;
