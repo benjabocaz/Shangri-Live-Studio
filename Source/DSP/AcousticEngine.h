@@ -125,6 +125,45 @@ public:
         }
     }
 
+    // Procesamiento por bloque (stage-outer): mantiene cada linea de retardo en cache L1 y pos en registro CPU
+    inline void processStereoBlock (float* L, float* R, int numSamples, float diffusion) noexcept
+    {
+        const float g = std::clamp (diffusion, 0.0f, 0.68f);
+        if (g < 0.005f || numSamples <= 0) return;
+
+        float* base = storage.data();
+        for (size_t s = 0; s < static_cast<size_t> (NumStages); ++s)
+        {
+            float* bL = base + offL[s];
+            const size_t lLen = lenL[s];
+            size_t pL = posL[s];
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float x  = L[i];
+                const float dL = bL[pL];
+                const float vL = x - g * dL;
+                bL[pL] = vL;
+                L[i] = dL + g * vL;
+                if (++pL >= lLen) pL = 0;
+            }
+            posL[s] = pL;
+
+            float* bR = base + offR[s];
+            const size_t rLen = lenR[s];
+            size_t pR = posR[s];
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const float x  = R[i];
+                const float dR = bR[pR];
+                const float vR = x - g * dR;
+                bR[pR] = vR;
+                R[i] = dR + g * vR;
+                if (++pR >= rLen) pR = 0;
+            }
+            posR[s] = pR;
+        }
+    }
+
 private:
     double sr = 44100.0;
     std::vector<float> storage;
@@ -572,6 +611,157 @@ public:
         outR = 0.32f * (delArr[1] - delArr[2] + delArr[4] - delArr[7]);
     }
 
+    // Version por bloque (64 muestras): mantiene los 10 vectores SIMD4 en registros CPU sin trafico RAM!
+    inline void processBlock (const float* inLBuf, const float* inRBuf,
+                              float* outLBuf, float* outRBuf, int numSamples) noexcept
+    {
+        if (numSamples <= 0) return;
+
+        using F4 = Simd4::Float4;
+        constexpr float twoPi = juce::MathConstants<float>::twoPi;
+        const F4 twoPiV       = F4::set1 (twoPi);
+        const F4 dampV        = F4::set1 (damp);
+        const F4 oneMinusDamp = F4::set1 (1.0f - damp);
+        const F4 hpCoeffV     = F4::set1 (hpCoeff);
+        const F4 neg032V      = F4::set1 (-0.32f);
+        const F4 dcCoeffV     = F4::set1 (dcCoeff);
+        const F4 rwSmV        = F4::set1 (rwSmoothCoeff);
+        const F4 sinW         = F4::set1 (modDepthSamples * 0.50f);
+        const F4 rwW          = sinW;
+        const F4 normV        = F4::set1 (0.35355339059f);
+
+        const F4 inc0   = F4::load (lfoInc.data());
+        const F4 inc1   = F4::load (lfoInc.data() + 4);
+        const F4 baseD0 = F4::load (baseDelaySamples.data());
+        const F4 baseD1 = F4::load (baseDelaySamples.data() + 4);
+        const F4 gain0  = F4::load (lineGain.data());
+        const F4 gain1  = F4::load (lineGain.data() + 4);
+
+        F4 ph0   = F4::load (lfoPhase.data());
+        F4 ph1   = F4::load (lfoPhase.data() + 4);
+        F4 rw0   = F4::load (rwState.data());
+        F4 rw1   = F4::load (rwState.data() + 4);
+        F4 rwt0  = F4::load (rwTarget.data());
+        F4 rwt1  = F4::load (rwTarget.data() + 4);
+        F4 lp0   = F4::load (lpState.data());
+        F4 lp1   = F4::load (lpState.data() + 4);
+        F4 hp0   = F4::load (hpState.data());
+        F4 hp1   = F4::load (hpState.data() + 4);
+        F4 dcI0  = F4::load (dcIn.data());
+        F4 dcI1  = F4::load (dcIn.data() + 4);
+        F4 dcO0  = F4::load (dcOut.data());
+        F4 dcO1  = F4::load (dcOut.data() + 4);
+
+        float* basePtr = storage.data();
+        size_t wp = writePos;
+        int lRwCd = rwCountdown;
+        std::uint32_t lRng = rngState;
+
+        alignas(16) float dArr[NumLines];
+        alignas(16) float s0Arr[NumLines];
+        alignas(16) float s1Arr[NumLines];
+        alignas(16) float fracArr[NumLines];
+        alignas(16) float wrArr[NumLines];
+        alignas(16) float delArr[NumLines];
+
+        for (int n = 0; n < numSamples; ++n)
+        {
+            if (--lRwCd <= 0)
+            {
+                lRwCd = 32;
+                alignas(16) float tmpTgt[NumLines];
+                for (size_t i = 0; i < NumLines; ++i)
+                {
+                    lRng ^= lRng << 13;
+                    lRng ^= lRng >> 17;
+                    lRng ^= lRng << 5;
+                    tmpTgt[i] = static_cast<float> (static_cast<std::int32_t> (lRng)) * 4.65661287e-10f;
+                }
+                rwt0 = F4::load (tmpTgt);
+                rwt1 = F4::load (tmpTgt + 4);
+            }
+
+            ph0 = F4::add (ph0, inc0);
+            ph1 = F4::add (ph1, inc1);
+            ph0 = F4::selectGe (ph0, twoPiV, F4::sub (ph0, twoPiV), ph0);
+            ph1 = F4::selectGe (ph1, twoPiV, F4::sub (ph1, twoPiV), ph1);
+
+            rw0 = F4::fma (rwSmV, F4::sub (rwt0, rw0), rw0);
+            rw1 = F4::fma (rwSmV, F4::sub (rwt1, rw1), rw1);
+
+            const F4 mod0 = F4::fma (Simd4::fastSin4 (ph0), sinW, F4::mul (rw0, rwW));
+            const F4 mod1 = F4::fma (Simd4::fastSin4 (ph1), sinW, F4::mul (rw1, rwW));
+            F4::add (baseD0, mod0).store (dArr);
+            F4::add (baseD1, mod1).store (dArr + 4);
+
+            for (size_t i = 0; i < NumLines; ++i)
+            {
+                const float d = dArr[i];
+                const auto dInt = static_cast<size_t> (d);
+                fracArr[i] = d - static_cast<float> (dInt);
+                const size_t m = lineMask[i];
+                const float* line = basePtr + lineOffset[i];
+                const size_t idx0 = (wp - dInt) & m;
+                const size_t idx1 = (idx0 - 1) & m;
+                s0Arr[i] = line[idx0];
+                s1Arr[i] = line[idx1];
+            }
+
+            const F4 frac0 = F4::load (fracArr);
+            const F4 frac1 = F4::load (fracArr + 4);
+            const F4 samp0 = F4::fma (frac0, F4::sub (F4::load (s1Arr),     F4::load (s0Arr)),     F4::load (s0Arr));
+            const F4 samp1 = F4::fma (frac1, F4::sub (F4::load (s1Arr + 4), F4::load (s0Arr + 4)), F4::load (s0Arr + 4));
+
+            lp0 = F4::fma (samp0, oneMinusDamp, F4::mul (lp0, dampV));
+            lp1 = F4::fma (samp1, oneMinusDamp, F4::mul (lp1, dampV));
+
+            hp0 = F4::fma (hpCoeffV, F4::sub (lp0, hp0), hp0);
+            hp1 = F4::fma (hpCoeffV, F4::sub (lp1, hp1), hp1);
+
+            const F4 sh0 = F4::fma (neg032V, hp0, lp0);
+            const F4 sh1 = F4::fma (neg032V, hp1, lp1);
+
+            dcO0 = F4::fma (dcCoeffV, dcO0, F4::sub (sh0, dcI0));
+            dcO1 = F4::fma (dcCoeffV, dcO1, F4::sub (sh1, dcI1));
+            dcI0 = sh0;
+            dcI1 = sh1;
+
+            const F4 del0 = F4::mul (dcO0, gain0);
+            const F4 del1 = F4::mul (dcO1, gain1);
+
+            const F4 b0   = hadamard4 (del0);
+            const F4 b1   = hadamard4 (del1);
+            const F4 mix0 = F4::mul (F4::add (b0, b1), normV);
+            const F4 mix1 = F4::mul (F4::sub (b0, b1), normV);
+
+            const float sL = inLBuf[n] * 0.35f;
+            const float sR = inRBuf[n] * 0.35f;
+            F4::add (mix0, F4::set ( sL,  sR,  sR,  sL)).store (wrArr);
+            F4::add (mix1, F4::set (-sL, -sR, -sR, -sL)).store (wrArr + 4);
+
+            for (size_t i = 0; i < NumLines; ++i)
+                basePtr[lineOffset[i] + (wp & lineMask[i])] = wrArr[i];
+
+            ++wp;
+
+            del0.store (delArr);
+            del1.store (delArr + 4);
+            outLBuf[n] = 0.32f * (delArr[0] - delArr[3] + delArr[5] - delArr[6]);
+            outRBuf[n] = 0.32f * (delArr[1] - delArr[2] + delArr[4] - delArr[7]);
+        }
+
+        ph0.store  (lfoPhase.data());     ph1.store  (lfoPhase.data() + 4);
+        rw0.store  (rwState.data());      rw1.store  (rwState.data() + 4);
+        rwt0.store (rwTarget.data());     rwt1.store (rwTarget.data() + 4);
+        lp0.store  (lpState.data());      lp1.store  (lpState.data() + 4);
+        hp0.store  (hpState.data());      hp1.store  (hpState.data() + 4);
+        dcI0.store (dcIn.data());         dcI1.store (dcIn.data() + 4);
+        dcO0.store (dcOut.data());        dcO1.store (dcOut.data() + 4);
+        writePos    = wp;
+        rwCountdown = lRwCd;
+        rngState    = lRng;
+    }
+
 private:
     static inline Simd4::Float4 hadamard4 (Simd4::Float4 x) noexcept
     {
@@ -876,11 +1066,11 @@ public:
         chamberBoomDip.prepare (sr); chamberBoomDip.setPeak (240.0f, -2.2f, 1.05f);
         chamberSubHpf.prepare (sr);  chamberSubHpf.setHighPass (55.0f, 0.7071f);
 
-        juce::dsp::ProcessSpec spec;
-        spec.sampleRate = sr;
-        spec.maximumBlockSize = static_cast<juce::uint32> (maxBlockSize);
-        spec.numChannels = 2;
-        customConvolver.prepare (spec);
+        convolverSpec.sampleRate = sr;
+        convolverSpec.maximumBlockSize = static_cast<juce::uint32> (maxBlockSize);
+        convolverSpec.numChannels = 2;
+        if (customConvolver != nullptr)
+            customConvolver->prepare (convolverSpec);
 
         mainAirLpL = mainAirLpR = 0.0f;
         airLpL = airLpR = 0.0f;
@@ -952,11 +1142,18 @@ public:
     void loadCustomImpulseResponse (const juce::File& file)
     {
         if (! file.existsAsFile()) return;
-        customConvolver.loadImpulseResponse (file,
-                                             juce::dsp::Convolution::Stereo::yes,
-                                             juce::dsp::Convolution::Trim::yes,
-                                             0);
-        customIRLoaded.store (true);
+        if (customConvolver == nullptr)
+        {
+            auto conv = std::make_unique<juce::dsp::Convolution>();
+            if (convolverSpec.sampleRate > 0.0 && convolverSpec.maximumBlockSize > 0)
+                conv->prepare (convolverSpec);
+            customConvolver = std::move (conv);
+        }
+        customConvolver->loadImpulseResponse (file,
+                                              juce::dsp::Convolution::Stereo::yes,
+                                              juce::dsp::Convolution::Trim::yes,
+                                              0);
+        customIRLoaded.store (true, std::memory_order_release);
         loadedIRName = file.getFileNameWithoutExtension();
     }
 
@@ -1328,58 +1525,89 @@ public:
         float* erBufR = erBufL + erBufSize;
         float dummyGr = 0.0f;
 
-        bool needsSmoothing = (std::abs (targetSumNorm - smSumNorm) > 1e-4f);
-        if (! needsSmoothing)
+        // Deteccion granular por atril y para ER2:
+        // - ER2 (8 taps) esta anclado al centro del recinto -> casi SIEMPRE estatico incluso con 360 Motion ON!
+        // - Los atriles inactivos (gain == 0) o estacionarios (ej. 1:CLOSE fijo mientras 3/4 orbitan)
+        //   usan ruta estatica precalculada (0 clamps, 0 casts, 0 suavizado por muestra)!
+        const bool sumNormMoving = (std::abs (targetSumNorm - smSumNorm) > 1e-4f);
+        if (! sumNormMoving)
+            smSumNorm = targetSumNorm;
+
+        bool er2Moving = false;
+        for (size_t e2 = 0; e2 < 8; ++e2)
         {
-            for (size_t s = 0; s < 4; ++s)
+            if (std::abs (targetEr2Samples[e2] - smEr2Samples[e2]) > 1e-3f)
             {
-                if (std::abs (targetDelay[s] - smDelay[s]) > 1e-3f
-                    || std::abs (targetPanL[s] - smPanL[s]) > 1e-4f
-                    || std::abs (targetPanR[s] - smPanR[s]) > 1e-4f
-                    || std::abs (targetGain[s] - smGain[s]) > 1e-4f
-                    || std::abs (targetMicY[s] - smMicY[s]) > 1e-4f
-                    || std::abs (targetWallDelayL[s] - smWallDelayL[s]) > 1e-3f
-                    || std::abs (targetWallDelayR[s] - smWallDelayR[s]) > 1e-3f)
-                {
-                    needsSmoothing = true;
-                    break;
-                }
+                er2Moving = true;
+                break;
             }
         }
-        if (! needsSmoothing)
-        {
-            for (size_t s = 0; s < 4 && ! needsSmoothing; ++s)
-                for (size_t e = 0; e < 6; ++e)
-                    if (std::abs (targetStandEr[s][e] - smStandEr[s][e]) > 1e-3f) { needsSmoothing = true; break; }
-        }
-        if (! needsSmoothing)
-        {
-            for (size_t e2 = 0; e2 < 8; ++e2)
-                if (std::abs (targetEr2Samples[e2] - smEr2Samples[e2]) > 1e-3f) { needsSmoothing = true; break; }
-        }
-
-        if (! needsSmoothing)
-        {
-            smDelay      = targetDelay;
-            smPanL       = targetPanL;
-            smPanR       = targetPanR;
-            smGain       = targetGain;
-            smMicY       = targetMicY;
-            smDirWeight  = targetDirWeight;
-            smAmbWeight  = targetAmbWeight;
-            smWallDelayL = targetWallDelayL;
-            smWallDelayR = targetWallDelayR;
-            smWallGainL  = targetWallGainL;
-            smWallGainR  = targetWallGainR;
-            smStandEr    = targetStandEr;
+        if (! er2Moving)
             smEr2Samples = targetEr2Samples;
-            smSumNorm    = targetSumNorm;
+
+        std::array<bool, 4> standActive {
+            (targetGain[0] > 0.0005f || smGain[0] > 0.0005f),
+            (targetGain[1] > 0.0005f || smGain[1] > 0.0005f),
+            (targetGain[2] > 0.0005f || smGain[2] > 0.0005f),
+            (targetGain[3] > 0.0005f || smGain[3] > 0.0005f)
+        };
+
+        std::array<bool, 4> standMoving { false, false, false, false };
+        for (size_t s = 0; s < 4; ++s)
+        {
+            if (! standActive[s])
+            {
+                // Atril silenciado: fija su estado al objetivo sin gastar ciclos en el bucle de muestras!
+                smDelay[s]      = targetDelay[s];
+                smPanL[s]       = targetPanL[s];
+                smPanR[s]       = targetPanR[s];
+                smGain[s]       = targetGain[s];
+                smMicY[s]       = targetMicY[s];
+                smDirWeight[s]  = targetDirWeight[s];
+                smAmbWeight[s]  = targetAmbWeight[s];
+                smWallDelayL[s] = targetWallDelayL[s];
+                smWallDelayR[s] = targetWallDelayR[s];
+                smWallGainL[s]  = targetWallGainL[s];
+                smWallGainR[s]  = targetWallGainR[s];
+                smStandEr[s]    = targetStandEr[s];
+                continue;
+            }
+
+            bool mv = (std::abs (targetDelay[s]      - smDelay[s])      > 1e-3f
+                    || std::abs (targetPanL[s]       - smPanL[s])       > 1e-4f
+                    || std::abs (targetPanR[s]       - smPanR[s])       > 1e-4f
+                    || std::abs (targetGain[s]       - smGain[s])       > 1e-4f
+                    || std::abs (targetMicY[s]       - smMicY[s])       > 1e-4f
+                    || std::abs (targetWallDelayL[s] - smWallDelayL[s]) > 1e-3f
+                    || std::abs (targetWallDelayR[s] - smWallDelayR[s]) > 1e-3f);
+            if (! mv)
+            {
+                for (size_t e = 0; e < 6; ++e)
+                    if (std::abs (targetStandEr[s][e] - smStandEr[s][e]) > 1e-3f) { mv = true; break; }
+            }
+
+            standMoving[s] = mv;
+            if (! mv)
+            {
+                smDelay[s]      = targetDelay[s];
+                smPanL[s]       = targetPanL[s];
+                smPanR[s]       = targetPanR[s];
+                smGain[s]       = targetGain[s];
+                smMicY[s]       = targetMicY[s];
+                smDirWeight[s]  = targetDirWeight[s];
+                smAmbWeight[s]  = targetAmbWeight[s];
+                smWallDelayL[s] = targetWallDelayL[s];
+                smWallDelayR[s] = targetWallDelayR[s];
+                smWallGainL[s]  = targetWallGainL[s];
+                smWallGainR[s]  = targetWallGainR[s];
+                smStandEr[s]    = targetStandEr[s];
+            }
         }
 
-        const bool stand0Active    = (targetGain[0] > 0.0005f || smGain[0] > 0.0005f);
-        const bool stand1Active    = (targetGain[1] > 0.0005f || smGain[1] > 0.0005f);
-        const bool stand2Active    = (targetGain[2] > 0.0005f || smGain[2] > 0.0005f);
-        const bool stand3Active    = (targetGain[3] > 0.0005f || smGain[3] > 0.0005f);
+        const bool stand0Active    = standActive[0];
+        const bool stand1Active    = standActive[1];
+        const bool stand2Active    = standActive[2];
+        const bool stand3Active    = standActive[3];
         const bool anyAmbMicActive = stand1Active || stand2Active || stand3Active;
         const bool needRoomFdn     = anyAmbMicActive
                                   || (stand0Active && (targetMicY[0] > 0.04f || mainCloseAmbFloor > 0.01f));
@@ -1401,136 +1629,280 @@ public:
         float* mainTapL = captureMainTap ? mainTapOut->getWritePointer (0) : nullptr;
         float* mainTapR = captureMainTap ? mainTapOut->getWritePointer (1) : nullptr;
 
-        // Procesamiento en mini-bloques de 64 muestras (vive en L1 + cadenas EQ/Comp por bloque)
+        // Helpers precalculados de lectura rapida (0 clamps y 0 casts por muestra en taps estacionarios!)
+        struct StaticTap { size_t dInt = 0; float frac = 0.0f; };
+        const float maxErD = static_cast<float> (erBufSize - 4);
+        auto makeTap = [maxErD] (float dSamps) noexcept -> StaticTap
+        {
+            const float d = std::clamp (dSamps, 0.0f, maxErD);
+            const auto di = static_cast<size_t> (d);
+            return { di, d - static_cast<float> (di) };
+        };
+        auto readTap = [lMask = erMask] (const float* buf, size_t wPos, StaticTap t) noexcept -> float
+        {
+            const size_t i0 = (wPos - t.dInt) & lMask;
+            const size_t i1 = (i0 - 1) & lMask;
+            return buf[i0] + t.frac * (buf[i1] - buf[i0]);
+        };
+
+        std::array<StaticTap, 8> stEr2Tap {};
+        if (! er2Moving)
+            for (size_t e2 = 0; e2 < 8; ++e2) stEr2Tap[e2] = makeTap (smEr2Samples[e2]);
+
+        std::array<StaticTap, 4> stDelTap {}, stWallLTap {}, stWallRTap {};
+        std::array<std::array<StaticTap, 6>, 4> stStandErTap {};
+        std::array<float, 4> stG {}, stDirW {}, stAmbW {}, stAirC {}, stLatScale {};
+        const float pairSideDirScale = juce::jmap (pairW, 0.0f, 1.5f, 0.5f, 1.25f);
+        const bool  isMonoSrcFold    = (((srcMode == 0 || srcMode == 7 || srcMode == 8 || srcMode == 9) && ! doMainStereo) || srcMode == 4 || srcMode == 6);
+        const bool  isMonCrossSrc    = (srcMode == 3);
+
+        auto updateStandDerivedWeights = [&] (size_t s) noexcept
+        {
+            const float ys = smMicY[s];
+            if (s == 0)
+            {
+                stG[0]        = smGain[0] * smDirWeight[0];
+                stDirW[0]     = juce::jmap (ys, 0.0f, 1.0f, 0.98f, 0.32f);
+                stAmbW[0]     = juce::jmap (ys, 0.0f, 1.0f, mainCloseAmbFloor, 0.72f) * smAmbWeight[0];
+                stAirC[0]     = ys * mainAirMaxCoeff;
+                stLatScale[0] = juce::jmap (ys, 0.0f, 1.0f, wLive ? 0.22f : 0.05f, 0.45f);
+            }
+            else if (s == 1)
+            {
+                stG[1]        = smGain[1] * 0.88f * smDirWeight[1];
+                stDirW[1]     = juce::jmap (ys, 0.0f, 1.0f, 0.76f, 0.16f);
+                stAmbW[1]     = juce::jmap (ys, 0.0f, 1.0f, 0.28f, 0.98f) * smAmbWeight[1];
+                stAirC[1]     = juce::jmap (ys, 0.0f, 1.0f, 0.0f, pairAirMaxCoeff);
+                stLatScale[1] = juce::jmap (ys, 0.0f, 1.0f, 0.35f, 1.15f);
+            }
+            else
+            {
+                stG[s]        = smGain[s] * 0.86f * smDirWeight[s];
+                stDirW[s]     = juce::jmap (ys, 0.0f, 1.0f, 0.72f, 0.22f);
+                stAmbW[s]     = juce::jmap (ys, 0.0f, 1.0f, 0.26f, 1.08f) * smAmbWeight[s];
+                stAirC[s]     = juce::jmap (ys, 0.0f, 1.0f, 0.0f, airMaxCoeff);
+                stLatScale[s] = juce::jmap (ys, 0.0f, 1.0f, 0.35f, 1.0f);
+            }
+        };
+
+        for (size_t s = 0; s < 4; ++s)
+        {
+            if (! standActive[s]) continue;
+            updateStandDerivedWeights (s);
+            if (! standMoving[s])
+            {
+                stDelTap[s]   = makeTap (smDelay[s]);
+                stWallLTap[s] = makeTap (smWallDelayL[s]);
+                stWallRTap[s] = makeTap (smWallDelayR[s]);
+                for (size_t e = 0; e < 6; ++e) stStandErTap[s][e] = makeTap (smStandEr[s][e]);
+            }
+        }
+
+        // Procesamiento en mini-bloques de 64 muestras (vive en L1 + FDN y Difusor SIMD por bloque!)
         constexpr int kChunk = 64;
+        const float chunkWeightAlpha = 1.0f - std::exp (-static_cast<float> (kChunk) / (0.030f * fs));
         alignas(16) float mainBufL[kChunk];
         alignas(16) float mainBufR[kChunk];
         alignas(16) float ambBufL[kChunk];
         alignas(16) float ambBufR[kChunk];
+        alignas(16) float er2BufL[kChunk];
+        alignas(16) float er2BufR[kChunk];
+        alignas(16) float fdnInBufL[kChunk];
+        alignas(16) float fdnInBufR[kChunk];
+        alignas(16) float fdnOutBufL[kChunk];
+        alignas(16) float fdnOutBufR[kChunk];
         alignas(16) float dryRefBuf[kChunk];
         alignas(16) float normBuf[kChunk];
 
         for (int offset = 0; offset < numSamples; offset += kChunk)
         {
             const int chunk = std::min (kChunk, numSamples - offset);
+            const size_t chunkStartWp = erWritePos;
 
+            // Fase 1: Escribir fuente en buffer ER + calcular nube de 2do orden (8 taps) y entrada del FDN
+            {
+                size_t wp = chunkStartWp;
+                float lSmEr2[8];
+                if (er2Moving)
+                    for (size_t e2 = 0; e2 < 8; ++e2) lSmEr2[e2] = smEr2Samples[e2];
+
+                for (int k = 0; k < chunk; ++k)
+                {
+                    const int i = offset + k;
+                    const float dryL = left[i];
+                    const float dryR = right[i];
+                    dryRefBuf[k] = 0.5f * (std::abs (dryL) + std::abs (dryR));
+
+                    float srcL = dryL, srcR = dryR;
+                    if (isMonoSrcFold)
+                        srcL = srcR = 0.5f * (dryL + dryR);
+                    else if (isMonCrossSrc)
+                    {
+                        srcL = dryL * 0.82f + dryR * 0.18f;
+                        srcR = dryR * 0.82f + dryL * 0.18f;
+                    }
+
+                    erBufL[wp] = srcL;
+                    erBufR[wp] = srcR;
+
+                    if (needRoomFdn)
+                    {
+                        float r2_0L, r2_1R, r2_2L, r2_3R, r2_4R, r2_5L, r2_6L, r2_7R;
+                        if (! er2Moving)
+                        {
+                            r2_0L = readTap (erBufL, wp, stEr2Tap[0]);
+                            r2_1R = readTap (erBufR, wp, stEr2Tap[1]);
+                            r2_2L = readTap (erBufL, wp, stEr2Tap[2]);
+                            r2_3R = readTap (erBufR, wp, stEr2Tap[3]);
+                            r2_4R = readTap (erBufR, wp, stEr2Tap[4]);
+                            r2_5L = readTap (erBufL, wp, stEr2Tap[5]);
+                            r2_6L = readTap (erBufL, wp, stEr2Tap[6]);
+                            r2_7R = readTap (erBufR, wp, stEr2Tap[7]);
+                        }
+                        else
+                        {
+                            for (size_t e2 = 0; e2 < 8; ++e2)
+                                lSmEr2[e2] += smoothCoeff * (targetEr2Samples[e2] - lSmEr2[e2]);
+                            erWritePos = wp;
+                            r2_0L = readFracPtr (erBufL, lSmEr2[0]);
+                            r2_1R = readFracPtr (erBufR, lSmEr2[1]);
+                            r2_2L = readFracPtr (erBufL, lSmEr2[2]);
+                            r2_3R = readFracPtr (erBufR, lSmEr2[3]);
+                            r2_4R = readFracPtr (erBufR, lSmEr2[4]);
+                            r2_5L = readFracPtr (erBufL, lSmEr2[5]);
+                            r2_6L = readFracPtr (erBufL, lSmEr2[6]);
+                            r2_7R = readFracPtr (erBufR, lSmEr2[7]);
+                        }
+
+                        const float rawEr2L = (r2_0L * 0.22f + r2_1R * 0.18f + r2_2L * 0.20f + r2_4R * 0.18f + r2_6L * 0.15f) * wallRef2;
+                        const float rawEr2R = (r2_1R * 0.22f + r2_0L * 0.18f + r2_3R * 0.20f + r2_5L * 0.18f + r2_7R * 0.15f) * wallRef2;
+
+                        er2DampLpL = rawEr2L * oneMinusEr2Damp + er2DampLpL * er2DampCoeff;
+                        er2DampLpR = rawEr2R * oneMinusEr2Damp + er2DampLpR * er2DampCoeff;
+                        er2BufL[k]   = er2DampLpL;
+                        er2BufR[k]   = er2DampLpR;
+                        fdnInBufL[k] = srcL + er2DampLpL * 0.58f;
+                        fdnInBufR[k] = srcR + er2DampLpR * 0.58f;
+                    }
+                    else
+                    {
+                        er2BufL[k] = er2BufR[k] = 0.0f;
+                    }
+
+                    wp = (wp + 1) & erMask;
+                }
+                if (er2Moving && needRoomFdn)
+                    for (size_t e2 = 0; e2 < 8; ++e2) smEr2Samples[e2] = lSmEr2[e2];
+            }
+
+            // Fase 2: Difusor AllPass + Hadamard FDN SIMD en bloque de 64 muestras (100% registros CPU!)
+            if (needRoomFdn)
+            {
+                roomDiffuser.processStereoBlock (fdnInBufL, fdnInBufR, chunk, roomDiffAmt);
+                roomFdn.processBlock (fdnInBufL, fdnInBufR, fdnOutBufL, fdnOutBufR, chunk);
+            }
+            else
+            {
+                std::memset (fdnOutBufL, 0, static_cast<size_t> (chunk) * sizeof (float));
+                std::memset (fdnOutBufR, 0, static_cast<size_t> (chunk) * sizeof (float));
+            }
+
+            // Actualiza pesos escalares suaves (air/lat/dirW/ambW) 1 vez por bloque de 64 muestras (~1.3 ms)
+            // mientras los retardos/paneo/ganancia siguen 100% muestra por muestra (0 zipper, 0 jmaps internos!)
+            const float cAlpha = (chunk == kChunk) ? chunkWeightAlpha
+                                                   : (1.0f - std::exp (-static_cast<float> (chunk) / (0.030f * fs)));
+            for (size_t s = 0; s < 4; ++s)
+            {
+                if (! standActive[s] || ! standMoving[s]) continue;
+                smMicY[s]      += cAlpha * (targetMicY[s]      - smMicY[s]);
+                smDirWeight[s] += cAlpha * (targetDirWeight[s] - smDirWeight[s]);
+                smAmbWeight[s] += cAlpha * (targetAmbWeight[s] - smAmbWeight[s]);
+                smWallGainL[s] += cAlpha * (targetWallGainL[s] - smWallGainL[s]);
+                smWallGainR[s] += cAlpha * (targetWallGainR[s] - smWallGainR[s]);
+                updateStandDerivedWeights (s);
+            }
+
+            const bool mv0 = standMoving[0];
+            const bool mv1 = standMoving[1];
+            const bool mv2 = standMoving[2];
+            const bool mv3 = standMoving[3];
+
+            // Fase 3: Mezcla de los 4 atriles (suavizado selectivo solo en atriles activos en movimiento!)
+            erWritePos = chunkStartWp;
             for (int k = 0; k < chunk; ++k)
             {
-                const int i = offset + k;
-
-                if (needsSmoothing)
-                {
-                    for (size_t s = 0; s < 4; ++s)
-                    {
-                        smDelay[s]      += smoothCoeff * (targetDelay[s]      - smDelay[s]);
-                        smPanL[s]       += smoothCoeff * (targetPanL[s]       - smPanL[s]);
-                        smPanR[s]       += smoothCoeff * (targetPanR[s]       - smPanR[s]);
-                        smGain[s]       += smoothCoeff * (targetGain[s]       - smGain[s]);
-                        smMicY[s]       += smoothCoeff * (targetMicY[s]       - smMicY[s]);
-                        smDirWeight[s]  += smoothCoeff * (targetDirWeight[s]  - smDirWeight[s]);
-                        smAmbWeight[s]  += smoothCoeff * (targetAmbWeight[s]  - smAmbWeight[s]);
-                        smWallDelayL[s] += smoothCoeff * (targetWallDelayL[s] - smWallDelayL[s]);
-                        smWallDelayR[s] += smoothCoeff * (targetWallDelayR[s] - smWallDelayR[s]);
-                        smWallGainL[s]  += smoothCoeff * (targetWallGainL[s]  - smWallGainL[s]);
-                        smWallGainR[s]  += smoothCoeff * (targetWallGainR[s]  - smWallGainR[s]);
-                    }
-                    for (size_t s = 0; s < 4; ++s)
-                        for (size_t e = 0; e < 6; ++e)
-                            smStandEr[s][e] += smoothCoeff * (targetStandEr[s][e] - smStandEr[s][e]);
-                    for (size_t e2 = 0; e2 < 8; ++e2)
-                        smEr2Samples[e2] += smoothCoeff * (targetEr2Samples[e2] - smEr2Samples[e2]);
-
+                if (sumNormMoving)
                     smSumNorm += smoothCoeff * (targetSumNorm - smSumNorm);
-                }
 
                 lfoPhaseL += lfoIncL;
                 if (lfoPhaseL >= twoPi) lfoPhaseL -= twoPi;
                 lfoPhaseR += lfoIncR;
                 if (lfoPhaseR >= twoPi) lfoPhaseR -= twoPi;
 
-                const float dryL = left[i];
-                const float dryR = right[i];
-                dryRefBuf[k] = 0.5f * (std::abs (dryL) + std::abs (dryR));
-                normBuf[k]   = smSumNorm * outGainSign;
+                normBuf[k] = smSumNorm * outGainSign;
 
-                float srcL = dryL, srcR = dryR;
-                if (((srcMode == 0 || srcMode == 7 || srcMode == 8 || srcMode == 9) && ! doMainStereo) || srcMode == 4 || srcMode == 6)
-                {
-                    srcL = srcR = 0.5f * (dryL + dryR);
-                }
-                else if (srcMode == 3)
-                {
-                    srcL = dryL * 0.82f + dryR * 0.18f;
-                    srcR = dryR * 0.82f + dryL * 0.18f;
-                }
-
-                erBufL[erWritePos] = srcL;
-                erBufR[erWritePos] = srcR;
-
-                float er2L = 0.0f, er2R = 0.0f;
-                float fdnL = 0.0f, fdnR = 0.0f;
-
-                if (needRoomFdn)
-                {
-                    const float r2_0L = readFracPtr (erBufL, smEr2Samples[0]);
-                    const float r2_1R = readFracPtr (erBufR, smEr2Samples[1]);
-                    const float r2_2L = readFracPtr (erBufL, smEr2Samples[2]);
-                    const float r2_3R = readFracPtr (erBufR, smEr2Samples[3]);
-                    const float r2_4R = readFracPtr (erBufR, smEr2Samples[4]);
-                    const float r2_5L = readFracPtr (erBufL, smEr2Samples[5]);
-                    const float r2_6L = readFracPtr (erBufL, smEr2Samples[6]);
-                    const float r2_7R = readFracPtr (erBufR, smEr2Samples[7]);
-
-                    const float rawEr2L = (r2_0L * 0.22f + r2_1R * 0.18f + r2_2L * 0.20f + r2_4R * 0.18f + r2_6L * 0.15f) * wallRef2;
-                    const float rawEr2R = (r2_1R * 0.22f + r2_0L * 0.18f + r2_3R * 0.20f + r2_5L * 0.18f + r2_7R * 0.15f) * wallRef2;
-
-                    er2DampLpL = rawEr2L * oneMinusEr2Damp + er2DampLpL * er2DampCoeff;
-                    er2DampLpR = rawEr2R * oneMinusEr2Damp + er2DampLpR * er2DampCoeff;
-                    er2L = er2DampLpL;
-                    er2R = er2DampLpR;
-
-                    float fdnInL = srcL + er2L * 0.58f;
-                    float fdnInR = srcR + er2R * 0.58f;
-                    roomDiffuser.processStereo (fdnInL, fdnInR, roomDiffAmt);
-                    roomFdn.processStereo (fdnInL, fdnInR, fdnL, fdnR);
-                }
+                const float er2L = er2BufL[k];
+                const float er2R = er2BufR[k];
+                const float fdnL = fdnOutBufL[k];
+                const float fdnR = fdnOutBufR[k];
+                const size_t wp  = erWritePos;
 
                 float mL = 0.0f, mR = 0.0f;
                 float aL = 0.0f, aR = 0.0f;
 
-                // ATRIL 1: STAGE CLOSE (Reflexiones 3D independientes + amortiguamiento real de pared)
+                // ATRIL 1: STAGE CLOSE
                 if (stand0Active)
                 {
-                    const float g = smGain[0] * smDirWeight[0];
-                    const float yDist = smMicY[0];
-                    const float dirW = juce::jmap (yDist, 0.0f, 1.0f, 0.98f, 0.32f);
-                    const float ambW = juce::jmap (yDist, 0.0f, 1.0f, mainCloseAmbFloor, 0.72f) * smAmbWeight[0];
+                    if (mv0)
+                    {
+                        smDelay[0]      += smoothCoeff * (targetDelay[0]      - smDelay[0]);
+                        smPanL[0]       += smoothCoeff * (targetPanL[0]       - smPanL[0]);
+                        smPanR[0]       += smoothCoeff * (targetPanR[0]       - smPanR[0]);
+                        smGain[0]       += smoothCoeff * (targetGain[0]       - smGain[0]);
+                        smWallDelayL[0] += smoothCoeff * (targetWallDelayL[0] - smWallDelayL[0]);
+                        smWallDelayR[0] += smoothCoeff * (targetWallDelayR[0] - smWallDelayR[0]);
+                        if (needRoomFdn)
+                            for (size_t e = 0; e < 6; ++e)
+                                smStandEr[0][e] += smoothCoeff * (targetStandEr[0][e] - smStandEr[0][e]);
+                    }
 
-                    float dirL = mainProxShelf.processSample (0, readFracPtr (erBufL, smDelay[0]));
-                    float dirR = mainProxShelf.processSample (1, readFracPtr (erBufR, smDelay[0]));
+                    const float g            = mv0 ? (smGain[0] * smDirWeight[0]) : stG[0];
+                    const float dirW         = stDirW[0];
+                    const float ambW         = stAmbW[0];
+                    const float mainAirCoeff = stAirC[0];
+                    const float latScale     = stLatScale[0];
 
-                    const float mainAirCoeff = yDist * mainAirMaxCoeff;
+                    float dirL = mainProxShelf.processSample (0, mv0 ? readFracPtr (erBufL, smDelay[0]) : readTap (erBufL, wp, stDelTap[0]));
+                    float dirR = mainProxShelf.processSample (1, mv0 ? readFracPtr (erBufR, smDelay[0]) : readTap (erBufR, wp, stDelTap[0]));
+
                     mainAirLpL = dirL * (1.0f - mainAirCoeff) + mainAirLpL * mainAirCoeff;
                     mainAirLpR = dirR * (1.0f - mainAirCoeff) + mainAirLpR * mainAirCoeff;
                     dirL = mainAirLpL;
                     dirR = mainAirLpR;
 
-                    const float latScale = juce::jmap (yDist, 0.0f, 1.0f, wLive ? 0.22f : 0.05f, 0.45f);
-                    const float latL = readFracPtr (erBufL, smWallDelayL[0]) * smWallGainL[0] * latScale;
-                    const float latR = readFracPtr (erBufR, smWallDelayR[0]) * smWallGainR[0] * latScale;
+                    const float latL = (mv0 ? readFracPtr (erBufL, smWallDelayL[0]) : readTap (erBufL, wp, stWallLTap[0])) * smWallGainL[0] * latScale;
+                    const float latR = (mv0 ? readFracPtr (erBufR, smWallDelayR[0]) : readTap (erBufR, wp, stWallRTap[0])) * smWallGainR[0] * latScale;
 
                     float erCardL = 0.0f, erCardR = 0.0f;
                     if (needRoomFdn)
                     {
-                        const auto& e0 = smStandEr[0];
-                        const float rLW = readFracPtr (erBufL, e0[0]);
-                        const float rRW = readFracPtr (erBufR, e0[1]);
-                        const float rFlL = readFracPtr (erBufL, e0[2]);
-                        const float rFlR = readFracPtr (erBufR, e0[2]);
-                        const float rClL = readFracPtr (erBufL, e0[3]);
-                        const float rClR = readFracPtr (erBufR, e0[3]);
-                        const float rBkL = readFracPtr (erBufL, e0[4]);
-                        const float rBkR = readFracPtr (erBufR, e0[5]);
+                        float rLW, rRW, rFlL, rFlR, rClL, rClR, rBkL, rBkR;
+                        if (! mv0)
+                        {
+                            const auto& t0 = stStandErTap[0];
+                            rLW  = readTap (erBufL, wp, t0[0]); rRW  = readTap (erBufR, wp, t0[1]);
+                            rFlL = readTap (erBufL, wp, t0[2]); rFlR = readTap (erBufR, wp, t0[2]);
+                            rClL = readTap (erBufL, wp, t0[3]); rClR = readTap (erBufR, wp, t0[3]);
+                            rBkL = readTap (erBufL, wp, t0[4]); rBkR = readTap (erBufR, wp, t0[5]);
+                        }
+                        else
+                        {
+                            const auto& e0 = smStandEr[0];
+                            rLW  = readFracPtr (erBufL, e0[0]); rRW  = readFracPtr (erBufR, e0[1]);
+                            rFlL = readFracPtr (erBufL, e0[2]); rFlR = readFracPtr (erBufR, e0[2]);
+                            rClL = readFracPtr (erBufL, e0[3]); rClR = readFracPtr (erBufR, e0[3]);
+                            rBkL = readFracPtr (erBufL, e0[4]); rBkR = readFracPtr (erBufR, e0[5]);
+                        }
 
                         const float erSideL = (rLW * 0.44f + rRW * 0.26f) * sideErGain;
                         const float erSideR = (rRW * 0.44f + rLW * 0.26f) * sideErGain;
@@ -1560,41 +1932,60 @@ public:
                     mR = sR * smPanR[0] * g;
                 }
 
-                // ATRIL 2: FOH PAIR (Reflexiones 3D independientes + amortiguamiento real de pared)
+                // ATRIL 2: FOH PAIR
                 if (stand1Active)
                 {
-                    const float g = smGain[1] * 0.88f * smDirWeight[1];
-                    const float yDist = smMicY[1];
-                    const float fig8DirW = juce::jmap (yDist, 0.0f, 1.0f, 0.76f, 0.16f);
-                    const float fig8AmbW = juce::jmap (yDist, 0.0f, 1.0f, 0.28f, 0.98f) * smAmbWeight[1];
+                    if (mv1)
+                    {
+                        smDelay[1]      += smoothCoeff * (targetDelay[1]      - smDelay[1]);
+                        smPanL[1]       += smoothCoeff * (targetPanL[1]       - smPanL[1]);
+                        smPanR[1]       += smoothCoeff * (targetPanR[1]       - smPanR[1]);
+                        smGain[1]       += smoothCoeff * (targetGain[1]       - smGain[1]);
+                        smWallDelayL[1] += smoothCoeff * (targetWallDelayL[1] - smWallDelayL[1]);
+                        smWallDelayR[1] += smoothCoeff * (targetWallDelayR[1] - smWallDelayR[1]);
+                        for (size_t e = 0; e < 6; ++e)
+                            smStandEr[1][e] += smoothCoeff * (targetStandEr[1][e] - smStandEr[1][e]);
+                    }
 
-                    float dirL = readFracPtr (erBufL, smDelay[1]);
-                    float dirR = readFracPtr (erBufR, smDelay[1]);
+                    const float g            = mv1 ? (smGain[1] * 0.88f * smDirWeight[1]) : stG[1];
+                    const float fig8DirW     = stDirW[1];
+                    const float fig8AmbW     = stAmbW[1];
+                    const float pairAirCoeff = stAirC[1];
+                    const float latScale     = stLatScale[1];
 
-                    const float pairAirCoeff = juce::jmap (yDist, 0.0f, 1.0f, 0.0f, pairAirMaxCoeff);
+                    float dirL = mv1 ? readFracPtr (erBufL, smDelay[1]) : readTap (erBufL, wp, stDelTap[1]);
+                    float dirR = mv1 ? readFracPtr (erBufR, smDelay[1]) : readTap (erBufR, wp, stDelTap[1]);
+
                     airLpL = dirL * (1.0f - pairAirCoeff) + airLpL * pairAirCoeff;
                     airLpR = dirR * (1.0f - pairAirCoeff) + airLpR * pairAirCoeff;
                     dirL = airLpL;
                     dirR = airLpR;
 
                     const float midDir  = 0.5f * (dirL + dirR);
-                    const float sideDir = 0.5f * (dirL - dirR) * juce::jmap (pairW, 0.0f, 1.5f, 0.5f, 1.25f);
+                    const float sideDir = 0.5f * (dirL - dirR) * pairSideDirScale;
                     const float pL = (midDir + sideDir) * fig8DirW;
                     const float pR = (midDir - sideDir) * fig8DirW;
 
-                    const float latScale = juce::jmap (yDist, 0.0f, 1.0f, 0.35f, 1.15f);
-                    const float latL = readFracPtr (erBufL, smWallDelayL[1]) * smWallGainL[1] * latScale;
-                    const float latR = readFracPtr (erBufR, smWallDelayR[1]) * smWallGainR[1] * latScale;
+                    const float latL = (mv1 ? readFracPtr (erBufL, smWallDelayL[1]) : readTap (erBufL, wp, stWallLTap[1])) * smWallGainL[1] * latScale;
+                    const float latR = (mv1 ? readFracPtr (erBufR, smWallDelayR[1]) : readTap (erBufR, wp, stWallRTap[1])) * smWallGainR[1] * latScale;
 
-                    const auto& e1 = smStandEr[1];
-                    const float rLW = readFracPtr (erBufL, e1[0]);
-                    const float rRW = readFracPtr (erBufR, e1[1]);
-                    const float rFlL = readFracPtr (erBufL, e1[2]);
-                    const float rFlR = readFracPtr (erBufR, e1[2]);
-                    const float rClL = readFracPtr (erBufL, e1[3]);
-                    const float rClR = readFracPtr (erBufR, e1[3]);
-                    const float rBkL = readFracPtr (erBufL, e1[4]);
-                    const float rBkR = readFracPtr (erBufR, e1[5]);
+                    float rLW, rRW, rFlL, rFlR, rClL, rClR, rBkL, rBkR;
+                    if (! mv1)
+                    {
+                        const auto& t1 = stStandErTap[1];
+                        rLW  = readTap (erBufL, wp, t1[0]); rRW  = readTap (erBufR, wp, t1[1]);
+                        rFlL = readTap (erBufL, wp, t1[2]); rFlR = readTap (erBufR, wp, t1[2]);
+                        rClL = readTap (erBufL, wp, t1[3]); rClR = readTap (erBufR, wp, t1[3]);
+                        rBkL = readTap (erBufL, wp, t1[4]); rBkR = readTap (erBufR, wp, t1[5]);
+                    }
+                    else
+                    {
+                        const auto& e1 = smStandEr[1];
+                        rLW  = readFracPtr (erBufL, e1[0]); rRW  = readFracPtr (erBufR, e1[1]);
+                        rFlL = readFracPtr (erBufL, e1[2]); rFlR = readFracPtr (erBufR, e1[2]);
+                        rClL = readFracPtr (erBufL, e1[3]); rClR = readFracPtr (erBufR, e1[3]);
+                        rBkL = readFracPtr (erBufL, e1[4]); rBkR = readFracPtr (erBufR, e1[5]);
+                    }
 
                     const float erSideL = (rLW * 0.44f + rRW * 0.26f) * sideErGain;
                     const float erSideR = (rRW * 0.44f + rLW * 0.26f) * sideErGain;
@@ -1623,30 +2014,59 @@ public:
                     aR += (pR + rMid - rSide) * smPanR[1] * g;
                 }
 
-                // ATRIL 3: SHOTGUN L (Reflexiones 3D independientes)
+                // ATRIL 3: SHOTGUN L
                 if (stand2Active)
                 {
-                    const float g = smGain[2] * 0.86f * smDirWeight[2];
-                    const float yDist = smMicY[2];
-                    const float farDirW = juce::jmap (yDist, 0.0f, 1.0f, 0.72f, 0.22f);
-                    const float farAmbW = juce::jmap (yDist, 0.0f, 1.0f, 0.26f, 1.08f) * smAmbWeight[2];
-                    const float modL = doPhaseSafe ? 0.0f : (AnalogDspFast::fastSin (lfoPhaseL) * modDepthSamps);
-                    const float dFarL = smDelay[2] + modL;
+                    if (mv2)
+                    {
+                        smDelay[2]      += smoothCoeff * (targetDelay[2]      - smDelay[2]);
+                        smPanL[2]       += smoothCoeff * (targetPanL[2]       - smPanL[2]);
+                        smPanR[2]       += smoothCoeff * (targetPanR[2]       - smPanR[2]);
+                        smGain[2]       += smoothCoeff * (targetGain[2]       - smGain[2]);
+                        smWallDelayL[2] += smoothCoeff * (targetWallDelayL[2] - smWallDelayL[2]);
+                        smWallDelayR[2] += smoothCoeff * (targetWallDelayR[2] - smWallDelayR[2]);
+                        for (size_t e = 0; e < 6; ++e)
+                            smStandEr[2][e] += smoothCoeff * (targetStandEr[2][e] - smStandEr[2][e]);
+                    }
 
-                    float dirMonoL = 0.65f * readFracPtr (erBufL, dFarL) + 0.35f * readFracPtr (erBufR, dFarL);
-                    const float farAirCoeff = juce::jmap (yDist, 0.0f, 1.0f, 0.0f, airMaxCoeff);
+                    const float g           = mv2 ? (smGain[2] * 0.86f * smDirWeight[2]) : stG[2];
+                    const float farDirW     = stDirW[2];
+                    const float farAmbW     = stAmbW[2];
+                    const float farAirCoeff = stAirC[2];
+                    const float latScale    = stLatScale[2];
+
+                    float dirMonoL;
+                    if (! mv2 && doPhaseSafe)
+                        dirMonoL = 0.65f * readTap (erBufL, wp, stDelTap[2]) + 0.35f * readTap (erBufR, wp, stDelTap[2]);
+                    else
+                    {
+                        const float modL = doPhaseSafe ? 0.0f : (AnalogDspFast::fastSin (lfoPhaseL) * modDepthSamps);
+                        const float dFarL = smDelay[2] + modL;
+                        dirMonoL = 0.65f * readFracPtr (erBufL, dFarL) + 0.35f * readFracPtr (erBufR, dFarL);
+                    }
                     farAirLpL = dirMonoL * (1.0f - farAirCoeff) + farAirLpL * farAirCoeff;
                     dirMonoL = farAirLpL;
 
-                    const float latScale = juce::jmap (yDist, 0.0f, 1.0f, 0.35f, 1.0f);
-                    const float latL = (readFracPtr (erBufL, smWallDelayL[2]) * smWallGainL[2]
-                                     + readFracPtr (erBufR, smWallDelayR[2]) * smWallGainR[2] * 0.55f) * latScale;
-
-                    const auto& e2 = smStandEr[2];
-                    const float erSide2 = (readFracPtr (erBufL, e2[0]) * 0.44f + readFracPtr (erBufR, e2[1]) * 0.26f) * sideErGain;
-                    const float erVert2 = readFracPtr (erBufL, e2[2]) * 0.26f * floorErGain + readFracPtr (erBufR, e2[3]) * 0.22f;
-                    const float erBack2 = readFracPtr (erBufL, e2[4]) * 0.22f + readFracPtr (erBufR, e2[5]) * 0.14f;
-                    const float rawEr2  = (erSide2 + erVert2 + erBack2) * wallRef + er2L;
+                    float latL, erSide2, erVert2, erBack2;
+                    if (! mv2)
+                    {
+                        latL = (readTap (erBufL, wp, stWallLTap[2]) * smWallGainL[2]
+                              + readTap (erBufR, wp, stWallRTap[2]) * smWallGainR[2] * 0.55f) * latScale;
+                        const auto& t2 = stStandErTap[2];
+                        erSide2 = (readTap (erBufL, wp, t2[0]) * 0.44f + readTap (erBufR, wp, t2[1]) * 0.26f) * sideErGain;
+                        erVert2 = readTap (erBufL, wp, t2[2]) * 0.26f * floorErGain + readTap (erBufR, wp, t2[3]) * 0.22f;
+                        erBack2 = readTap (erBufL, wp, t2[4]) * 0.22f + readTap (erBufR, wp, t2[5]) * 0.14f;
+                    }
+                    else
+                    {
+                        latL = (readFracPtr (erBufL, smWallDelayL[2]) * smWallGainL[2]
+                              + readFracPtr (erBufR, smWallDelayR[2]) * smWallGainR[2] * 0.55f) * latScale;
+                        const auto& e2 = smStandEr[2];
+                        erSide2 = (readFracPtr (erBufL, e2[0]) * 0.44f + readFracPtr (erBufR, e2[1]) * 0.26f) * sideErGain;
+                        erVert2 = readFracPtr (erBufL, e2[2]) * 0.26f * floorErGain + readFracPtr (erBufR, e2[3]) * 0.22f;
+                        erBack2 = readFracPtr (erBufL, e2[4]) * 0.22f + readFracPtr (erBufR, e2[5]) * 0.14f;
+                    }
+                    const float rawEr2 = (erSide2 + erVert2 + erBack2) * wallRef + er2L;
                     standErLpL[2] = rawEr2 * oneMinusErDamp + standErLpL[2] * erDampCoeff;
 
                     const float rL = latL + (standErLpL[2] * 0.76f + fdnL * 0.98f) * farAmbW;
@@ -1658,30 +2078,59 @@ public:
                     aR += capsuleL * smPanR[2] * g;
                 }
 
-                // ATRIL 4: SHOTGUN R (Reflexiones 3D independientes)
+                // ATRIL 4: SHOTGUN R
                 if (stand3Active)
                 {
-                    const float g = smGain[3] * 0.86f * smDirWeight[3];
-                    const float yDist = smMicY[3];
-                    const float farDirW = juce::jmap (yDist, 0.0f, 1.0f, 0.72f, 0.22f);
-                    const float farAmbW = juce::jmap (yDist, 0.0f, 1.0f, 0.26f, 1.08f) * smAmbWeight[3];
-                    const float modR = doPhaseSafe ? 0.0f : (AnalogDspFast::fastSin (lfoPhaseR) * modDepthSamps);
-                    const float dFarR = smDelay[3] + modR;
+                    if (mv3)
+                    {
+                        smDelay[3]      += smoothCoeff * (targetDelay[3]      - smDelay[3]);
+                        smPanL[3]       += smoothCoeff * (targetPanL[3]       - smPanL[3]);
+                        smPanR[3]       += smoothCoeff * (targetPanR[3]       - smPanR[3]);
+                        smGain[3]       += smoothCoeff * (targetGain[3]       - smGain[3]);
+                        smWallDelayL[3] += smoothCoeff * (targetWallDelayL[3] - smWallDelayL[3]);
+                        smWallDelayR[3] += smoothCoeff * (targetWallDelayR[3] - smWallDelayR[3]);
+                        for (size_t e = 0; e < 6; ++e)
+                            smStandEr[3][e] += smoothCoeff * (targetStandEr[3][e] - smStandEr[3][e]);
+                    }
 
-                    float dirMonoR = 0.35f * readFracPtr (erBufL, dFarR) + 0.65f * readFracPtr (erBufR, dFarR);
-                    const float farAirCoeff = juce::jmap (yDist, 0.0f, 1.0f, 0.0f, airMaxCoeff);
+                    const float g           = mv3 ? (smGain[3] * 0.86f * smDirWeight[3]) : stG[3];
+                    const float farDirW     = stDirW[3];
+                    const float farAmbW     = stAmbW[3];
+                    const float farAirCoeff = stAirC[3];
+                    const float latScale    = stLatScale[3];
+
+                    float dirMonoR;
+                    if (! mv3 && doPhaseSafe)
+                        dirMonoR = 0.35f * readTap (erBufL, wp, stDelTap[3]) + 0.65f * readTap (erBufR, wp, stDelTap[3]);
+                    else
+                    {
+                        const float modR = doPhaseSafe ? 0.0f : (AnalogDspFast::fastSin (lfoPhaseR) * modDepthSamps);
+                        const float dFarR = smDelay[3] + modR;
+                        dirMonoR = 0.35f * readFracPtr (erBufL, dFarR) + 0.65f * readFracPtr (erBufR, dFarR);
+                    }
                     farAirLpR = dirMonoR * (1.0f - farAirCoeff) + farAirLpR * farAirCoeff;
                     dirMonoR = farAirLpR;
 
-                    const float latScale = juce::jmap (yDist, 0.0f, 1.0f, 0.35f, 1.0f);
-                    const float latR = (readFracPtr (erBufR, smWallDelayR[3]) * smWallGainR[3]
-                                     + readFracPtr (erBufL, smWallDelayL[3]) * smWallGainL[3] * 0.55f) * latScale;
-
-                    const auto& e3 = smStandEr[3];
-                    const float erSide3 = (readFracPtr (erBufR, e3[1]) * 0.44f + readFracPtr (erBufL, e3[0]) * 0.26f) * sideErGain;
-                    const float erVert3 = readFracPtr (erBufR, e3[2]) * 0.26f * floorErGain + readFracPtr (erBufL, e3[3]) * 0.22f;
-                    const float erBack3 = readFracPtr (erBufR, e3[5]) * 0.22f + readFracPtr (erBufL, e3[4]) * 0.14f;
-                    const float rawEr3  = (erSide3 + erVert3 + erBack3) * wallRef + er2R;
+                    float latR, erSide3, erVert3, erBack3;
+                    if (! mv3)
+                    {
+                        latR = (readTap (erBufR, wp, stWallRTap[3]) * smWallGainR[3]
+                              + readTap (erBufL, wp, stWallLTap[3]) * smWallGainL[3] * 0.55f) * latScale;
+                        const auto& t3 = stStandErTap[3];
+                        erSide3 = (readTap (erBufR, wp, t3[1]) * 0.44f + readTap (erBufL, wp, t3[0]) * 0.26f) * sideErGain;
+                        erVert3 = readTap (erBufR, wp, t3[2]) * 0.26f * floorErGain + readTap (erBufL, wp, t3[3]) * 0.22f;
+                        erBack3 = readTap (erBufR, wp, t3[5]) * 0.22f + readTap (erBufL, wp, t3[4]) * 0.14f;
+                    }
+                    else
+                    {
+                        latR = (readFracPtr (erBufR, smWallDelayR[3]) * smWallGainR[3]
+                              + readFracPtr (erBufL, smWallDelayL[3]) * smWallGainL[3] * 0.55f) * latScale;
+                        const auto& e3 = smStandEr[3];
+                        erSide3 = (readFracPtr (erBufR, e3[1]) * 0.44f + readFracPtr (erBufL, e3[0]) * 0.26f) * sideErGain;
+                        erVert3 = readFracPtr (erBufR, e3[2]) * 0.26f * floorErGain + readFracPtr (erBufL, e3[3]) * 0.22f;
+                        erBack3 = readFracPtr (erBufR, e3[5]) * 0.22f + readFracPtr (erBufL, e3[4]) * 0.14f;
+                    }
+                    const float rawEr3 = (erSide3 + erVert3 + erBack3) * wallRef + er2R;
                     standErLpR[3] = rawEr3 * oneMinusErDamp + standErLpR[3] * erDampCoeff;
 
                     const float rR = latR + (standErLpR[3] * 0.76f + fdnR * 0.98f) * farAmbW;
@@ -1698,7 +2147,7 @@ public:
                 ambBufL[k]  = aL;
                 ambBufR[k]  = aR;
 
-                erWritePos = (erWritePos + 1) & erMask;
+                erWritePos = (wp + 1) & erMask;
             }
 
             if (anyAmbMicActive)
@@ -1895,11 +2344,11 @@ public:
                                numSamples, targetDelaySamples, smPreDelaySamples,
                                smoothCoeff, preMoving);
 
-        if (chamberIdx == 4 && customIRLoaded.load())
+        if (chamberIdx == 4 && customIRLoaded.load (std::memory_order_acquire) && customConvolver != nullptr)
         {
             juce::dsp::AudioBlock<float> block (scratchBuffer.getArrayOfWritePointers(), 2, static_cast<size_t> (numSamples));
             juce::dsp::ProcessContextReplacing<float> ctx (block);
-            customConvolver.process (ctx);
+            customConvolver->process (ctx);
         }
         else
         {
@@ -1984,31 +2433,65 @@ public:
             auto* chR = scratchBuffer.getWritePointer (1);
             const float diffAmt = chamberDiff[idx];
 
-            for (int i = 0; i < numSamples; ++i)
+            struct ChTap { size_t dInt = 0; float frac = 0.0f; };
+            const float maxChD = static_cast<float> (chErBufSize - 4);
+            auto mkChTap = [maxChD] (float dS) noexcept -> ChTap
             {
-                float spkMono = 0.5f * (chL[i] + chR[i]);
-                spkMono = chamberVoicePeak.processSample (0, chamberInLpf.processSample (0, chamberInHpf.processSample (0, spkMono)));
-                spkMono = AnalogDspFast::fastTanh (spkMono * 1.12f) * 0.90f;
+                const float d = std::clamp (dS, 0.0f, maxChD);
+                const auto di = static_cast<size_t> (d);
+                return { di, d - static_cast<float> (di) };
+            };
+            const std::array<ChTap, 4> cTapL { mkChTap (tapL[0]), mkChTap (tapL[1]), mkChTap (tapL[2]), mkChTap (tapL[3]) };
+            const std::array<ChTap, 4> cTapR { mkChTap (tapR[0]), mkChTap (tapR[1]), mkChTap (tapR[2]), mkChTap (tapR[3]) };
+            const float* chErPtr = chErBuf.data();
+            const size_t lChMask = chErMask;
+            auto rdChTap = [chErPtr, lChMask] (size_t wp, ChTap t) noexcept -> float
+            {
+                const size_t i0 = (wp - t.dInt) & lChMask;
+                const size_t i1 = (i0 - 1) & lChMask;
+                return chErPtr[i0] + t.frac * (chErPtr[i1] - chErPtr[i0]);
+            };
 
-                chErBuf[chErWritePos] = spkMono;
+            constexpr int kChChunk = 64;
+            alignas(16) float cInL[kChChunk], cInR[kChChunk], cOutL[kChChunk], cOutR[kChChunk];
+            alignas(16) float cErL[kChChunk], cErR[kChChunk];
 
-                const float erChL = readChEr (tapL[0]) * 0.36f - readChEr (tapL[1]) * 0.28f
-                                  + readChEr (tapL[2]) * 0.22f - readChEr (tapL[3]) * 0.16f;
-                const float erChR = readChEr (tapR[0]) * 0.36f + readChEr (tapR[1]) * 0.28f
-                                  - readChEr (tapR[2]) * 0.22f + readChEr (tapR[3]) * 0.16f;
+            size_t wp = chErWritePos;
+            for (int off = 0; off < numSamples; off += kChChunk)
+            {
+                const int n = std::min (kChChunk, numSamples - off);
+                for (int k = 0; k < n; ++k)
+                {
+                    const int i = off + k;
+                    float spkMono = 0.5f * (chL[i] + chR[i]);
+                    spkMono = chamberVoicePeak.processSample (0, chamberInLpf.processSample (0, chamberInHpf.processSample (0, spkMono)));
+                    spkMono = AnalogDspFast::fastTanh (spkMono * 1.12f) * 0.90f;
 
-                float inL = spkMono * 0.65f + erChL * 0.72f;
-                float inR = spkMono * 0.65f + erChR * 0.72f;
+                    chErBuf[wp] = spkMono;
 
-                chamberDiffuser.processStereo (inL, inR, diffAmt);
+                    const float erChL = rdChTap (wp, cTapL[0]) * 0.36f - rdChTap (wp, cTapL[1]) * 0.28f
+                                      + rdChTap (wp, cTapL[2]) * 0.22f - rdChTap (wp, cTapL[3]) * 0.16f;
+                    const float erChR = rdChTap (wp, cTapR[0]) * 0.36f + rdChTap (wp, cTapR[1]) * 0.28f
+                                      - rdChTap (wp, cTapR[2]) * 0.22f + rdChTap (wp, cTapR[3]) * 0.16f;
 
-                float outL = 0.0f, outR = 0.0f;
-                chamberFdn.processStereo (inL, inR, outL, outR);
-                chL[i] = outL + erChL * 0.24f;
-                chR[i] = outR + erChR * 0.24f;
+                    cErL[k] = erChL;
+                    cErR[k] = erChR;
+                    cInL[k] = spkMono * 0.65f + erChL * 0.72f;
+                    cInR[k] = spkMono * 0.65f + erChR * 0.72f;
 
-                chErWritePos = (chErWritePos + 1) & chErMask;
+                    wp = (wp + 1) & lChMask;
+                }
+
+                chamberDiffuser.processStereoBlock (cInL, cInR, n, diffAmt);
+                chamberFdn.processBlock (cInL, cInR, cOutL, cOutR, n);
+
+                for (int k = 0; k < n; ++k)
+                {
+                    chL[off + k] = cOutL[k] + cErL[k] * 0.24f;
+                    chR[off + k] = cOutR[k] + cErR[k] * 0.24f;
+                }
             }
+            chErWritePos = wp;
         }
 
         auto* sL = scratchBuffer.getWritePointer (0);
@@ -2072,7 +2555,7 @@ private:
         chamberAmbComp.reset();
         chamberInHpf.reset(); chamberInLpf.reset(); chamberVoicePeak.reset();
         chamberBoomDip.reset(); chamberSubHpf.reset();
-        customConvolver.reset();
+        if (customConvolver != nullptr) customConvolver->reset();
     }
 
     void stepRoomProgressiveClear (size_t budgetFloats) noexcept
@@ -2210,7 +2693,8 @@ private:
     VintageCompressor roomAmbComp, mainParComp, chamberAmbComp;
 
     TightStereoDelay preDelay;
-    juce::dsp::Convolution customConvolver;
+    juce::dsp::ProcessSpec convolverSpec { 44100.0, 512u, 2u };
+    std::unique_ptr<juce::dsp::Convolution> customConvolver;
     std::atomic<bool> customIRLoaded { false };
     juce::String loadedIRName { "No IR Loaded" };
 };
