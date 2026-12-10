@@ -38,20 +38,21 @@ struct SharedLiveAssets
     const juce::Image& getFrfrBassImage();
     const juce::Image& getLineDirectImage();
 
+    const juce::Image& getMicHoloImage (int idx); // Lazy: hornea holograma menta solo si 360 Motion anima ese atril
+
     juce::Image chassisImage;
     juce::Image neonTitleImg;
-    std::array<juce::Image, 4> micImgs;     // 0: Stage Close, 1: FOH Pair, 2: Shotgun L, 3: Shotgun R
-    std::array<juce::Image, 4> micHoloImgs; // Pre-baked mint hologram versions for animated stands (~0% GPU!)
+    std::array<juce::Image, 4> micImgs; // 0: Stage Close, 1: FOH Pair, 2: Shotgun L, 3: Shotgun R
 
 private:
-    const juce::Image& getOrLoadVenueRaw (int roomIdx);
+    juce::Image loadVenueRawTemp (int roomIdx) const;
     static juce::Image loadBinaryResourceImage (int resIdx);
 
     std::array<int, 3> venueResIdx { -1, -1, -1 }; // 0: Venue Club, 1: Concert Hall, 2: Stadium
     std::array<int, 7> sourceResIdx { -1, -1, -1, -1, -1, -1, -1 };
     int paLineArrayResIdx = -1, frfrGuitarResIdx = -1, frfrBassResIdx = -1, lineDirectResIdx = -1;
 
-    std::array<juce::Image, 3> venueRawCache;
+    std::array<juce::Image, 4> micHoloImgs;
     std::array<juce::Image, 7> sourceImgs;
     juce::Image paLineArrayImg, frfrGuitarImg, frfrBassImg, lineDirectImg;
     std::map<std::pair<int, int>, juce::Image> knobCapCache;
@@ -137,6 +138,8 @@ class LiveAnalogHpfKnob : public juce::Component
 {
 public:
     explicit LiveAnalogHpfKnob (juce::AudioProcessorValueTreeState& apvtsRef);
+    void rebindParameter (juce::AudioProcessorValueTreeState& apvtsRef, const juce::String& paramId);
+    std::function<void (float)> onUserValueChanged;
 
     void paint (juce::Graphics& g) override;
     void mouseDown (const juce::MouseEvent& e) override;
@@ -175,6 +178,11 @@ public:
                               const juce::StringArray& freqLabelsList);
 
     void setFreqLabels (const juce::StringArray& newLabels);
+    void rebindParameters (juce::AudioProcessorValueTreeState& apvtsRef,
+                           const juce::String& gainParamId,
+                           const juce::String& freqParamId);
+    std::function<void (float)> onUserGainChanged;
+    std::function<void (int)>   onUserFreqChanged;
 
     void paint (juce::Graphics& g) override;
     void mouseMove (const juce::MouseEvent& e) override;
@@ -479,6 +487,9 @@ private:
     void updateSelectedStandButtonsUI (int selIdx);
     void updateHqModeButtonText();
     void updateEqFreqLabelsForModel (int eqModelIdx);
+    void setActiveEqSlot (int slotIdx);
+    void updateEqSlotHeaderUI();
+    void mirrorEqParamIfLinked (const juce::String& paramSuffix, float plainVal);
     void updateMonitorBoxForSource (int sourceIdx);
     void updateMotionRateLabels (bool syncOn);
     void updateMotionModeUI (int modeIdx);
@@ -499,7 +510,8 @@ private:
 
     std::atomic<float>* pMode = nullptr;
     std::atomic<float>* pSource = nullptr;
-    std::atomic<float>* pEqType = nullptr;
+    std::array<std::atomic<float>*, 4> pEqSlotOn {};
+    std::array<std::atomic<float>*, 4> pEqSlotType {};
     std::atomic<float>* pChamberOn = nullptr;
     std::atomic<float>* pMotionOn = nullptr;
     std::atomic<float>* pMotionMode = nullptr;
@@ -509,6 +521,8 @@ private:
     std::unique_ptr<juce::FileChooser> fileChooser;
     bool stageExpanded = false;
     int rightPanelTab = 0; // 0: ECHO CHAMBERS, 1: 360° MOTION
+    int activeEqSlot = 0;  // 0: MAIN, 1: MIC 2 (FOH), 2: MIC 3 (SHOT L), 3: MIC 4 (SHOT R)
+    bool isSwitchingEqSlot = false;
     bool syncingShotgunGains = false;
     bool isApplyingPreset = false;
     bool sourcePopupWasActive = false;
@@ -574,6 +588,13 @@ private:
     juce::ComboBox eqTypeBox, compBox, parRouteBox;
     juce::Label modeLbl, chainLbl, liveFxModeLbl, liveFxToneLbl, sourceLbl, monitorLbl, roomLbl, wallsLbl, eqTubeLbl, chamberLbl;
     juce::Label eqTypeLbl, compLbl, parRouteLbl;
+
+    // Selector de canal EQ por microfono (MAIN | 2:FOH | 3:SH L | 4:SH R) con micro-LED independiente
+    LivePanelTabButton eqSlotMainBtn { "MAIN",   juce::Colour (0xff5cb8ed) };
+    LivePanelTabButton eqSlotMic2Btn { "2:FOH",  juce::Colour (0xfff2a65a) };
+    LivePanelTabButton eqSlotMic3Btn { "3:SH L", juce::Colour (0xff4ee0b8) };
+    LivePanelTabButton eqSlotMic4Btn { "4:SH R", juce::Colour (0xffdbe8f5) };
+    juce::Label        eqSlotInfoLbl;
 
     // Hardware FOH Console EQ (HPF + 3 Perillas Concentricas Dobles de 5 frecuencias — 0 Menus!)
     LiveAnalogHpfKnob        eqHpfKnob;
