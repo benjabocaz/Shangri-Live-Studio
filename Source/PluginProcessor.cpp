@@ -618,6 +618,12 @@ void ShangriLiveStudioProcessor::updateMotionAnimator (int numSamples)
 
     if (! mOn && motionBlend < 0.001f)
     {
+        bool hp = false;
+        if (auto* ph = getPlayHead())
+            if (const auto pos = ph->getPosition())
+                hp = pos->getIsPlaying();
+        hostPlayingAtomic.store (hp, std::memory_order_relaxed);
+        wasHostPlaying = hp;
         motionBlend = 0.0f;
         motionVisActive.store (false, std::memory_order_relaxed);
         for (size_t i = 0; i < 4; ++i)
@@ -639,6 +645,7 @@ void ShangriLiveStudioProcessor::updateMotionAnimator (int numSamples)
     static constexpr std::array<double, 8> freeHzTable { 0.06, 0.12, 0.24, 0.45, 0.85, 1.50, 2.60, 4.20 };
 
     double bpm = 120.0;
+    bool hasHostPos = false;
     bool hostPlaying = false;
     bool hasPpq = false;
     double ppqPos = 0.0;
@@ -647,6 +654,7 @@ void ShangriLiveStudioProcessor::updateMotionAnimator (int numSamples)
     {
         if (const auto pos = ph->getPosition())
         {
+            hasHostPos = true;
             if (const auto b = pos->getBpm())
                 if (*b > 20.0 && *b < 400.0) bpm = *b;
             hostPlaying = pos->getIsPlaying();
@@ -658,34 +666,42 @@ void ShangriLiveStudioProcessor::updateMotionAnimator (int numSamples)
         }
     }
 
-    if (retrigOn && hostPlaying && (! wasHostPlaying || (hasPpq && ppqPos + 0.05 < lastHostPpq)))
+    // Si el host provee transporte (Logic/DAW), detiene el 360 cuando NO esta en Play;
+    // en hosts standalone sin playhead mantiene el reloj libre como respaldo.
+    const bool transportRunning = hasHostPos ? hostPlaying : true;
+    hostPlayingAtomic.store (transportRunning, std::memory_order_relaxed);
+
+    if (retrigOn && transportRunning && (! wasHostPlaying || (hasPpq && ppqPos + 0.05 < lastHostPpq)))
         motionFreePhase = 0.0;
 
-    wasHostPlaying = hostPlaying;
+    wasHostPlaying = transportRunning;
     if (hasPpq) lastHostPpq = ppqPos;
 
-    double phase01 = 0.0;
-    if (syncOn)
+    double phase01 = motionFreePhase;
+    if (transportRunning)
     {
-        const double cycleQuarterNotes = barsTable[static_cast<size_t> (rateIdx)] * 4.0;
-        if (hostPlaying && hasPpq)
+        if (syncOn)
         {
-            const double p = std::fmod (std::max (0.0, ppqPos) / cycleQuarterNotes, 1.0);
-            phase01 = (p < 0.0) ? (p + 1.0) : p;
-            motionFreePhase = phase01;
+            const double cycleQuarterNotes = barsTable[static_cast<size_t> (rateIdx)] * 4.0;
+            if (hasPpq)
+            {
+                const double p = std::fmod (std::max (0.0, ppqPos) / cycleQuarterNotes, 1.0);
+                phase01 = (p < 0.0) ? (p + 1.0) : p;
+                motionFreePhase = phase01;
+            }
+            else
+            {
+                const double hz = (bpm / 60.0) / cycleQuarterNotes;
+                motionFreePhase = std::fmod (motionFreePhase + static_cast<double> (blockSec) * hz, 1.0);
+                phase01 = motionFreePhase;
+            }
         }
         else
         {
-            const double hz = (bpm / 60.0) / cycleQuarterNotes;
+            const double hz = freeHzTable[static_cast<size_t> (rateIdx)];
             motionFreePhase = std::fmod (motionFreePhase + static_cast<double> (blockSec) * hz, 1.0);
             phase01 = motionFreePhase;
         }
-    }
-    else
-    {
-        const double hz = freeHzTable[static_cast<size_t> (rateIdx)];
-        motionFreePhase = std::fmod (motionFreePhase + static_cast<double> (blockSec) * hz, 1.0);
-        phase01 = motionFreePhase;
     }
 
     if (revOn)
@@ -1196,6 +1212,7 @@ void ShangriLiveStudioProcessor::setStateInformation (const void* data, int size
 
         silentSamplesCount = 0;
         isSleeping = false;
+        stateRevision.fetch_add (1, std::memory_order_relaxed);
         updateFiltersAndChain (true);
     }
 }
