@@ -609,7 +609,7 @@ void ShangriLiveStudioProcessor::computeMotionTargetForStand (int standIdx, floa
     outY = std::clamp (outY,  0.0f, 1.0f);
 }
 
-void ShangriLiveStudioProcessor::updateMotionAnimator (int numSamples)
+void ShangriLiveStudioProcessor::updateMotionAnimator (int numSamples, bool signalActive)
 {
     const bool mOn = loadParam (pMotionOn) >= 0.5f;
     const float blockSec = static_cast<float> (numSamples) / static_cast<float> (std::max (8000.0, currentSampleRate));
@@ -621,8 +621,8 @@ void ShangriLiveStudioProcessor::updateMotionAnimator (int numSamples)
         bool hp = false;
         if (auto* ph = getPlayHead())
             if (const auto pos = ph->getPosition())
-                hp = pos->getIsPlaying();
-        hostPlayingAtomic.store (hp, std::memory_order_relaxed);
+                hp = pos->getIsPlaying() || pos->getIsRecording();
+        hostPlayingAtomic.store (hp || signalActive, std::memory_order_relaxed);
         wasHostPlaying = hp;
         motionBlend = 0.0f;
         motionVisActive.store (false, std::memory_order_relaxed);
@@ -646,7 +646,7 @@ void ShangriLiveStudioProcessor::updateMotionAnimator (int numSamples)
 
     double bpm = 120.0;
     bool hasHostPos = false;
-    bool hostPlaying = false;
+    bool hostTransport = false;
     bool hasPpq = false;
     double ppqPos = 0.0;
 
@@ -657,7 +657,7 @@ void ShangriLiveStudioProcessor::updateMotionAnimator (int numSamples)
             hasHostPos = true;
             if (const auto b = pos->getBpm())
                 if (*b > 20.0 && *b < 400.0) bpm = *b;
-            hostPlaying = pos->getIsPlaying();
+            hostTransport = pos->getIsPlaying() || pos->getIsRecording();
             if (const auto ppq = pos->getPpqPosition())
             {
                 ppqPos = *ppq;
@@ -666,43 +666,46 @@ void ShangriLiveStudioProcessor::updateMotionAnimator (int numSamples)
         }
     }
 
-    // Si el host provee transporte (Logic/DAW), detiene el 360 cuando NO esta en Play;
-    // en hosts standalone sin playhead mantiene el reloj libre como respaldo.
-    const bool transportRunning = hasHostPos ? hostPlaying : true;
-    hostPlayingAtomic.store (transportRunning, std::memory_order_relaxed);
+    // Play/Record sigue el transporte (y al arrancar ignora el avance libre de monitoreo!).
+    // En Stop: corre libre SOLO mientras entra senal (Input Monitoring / teclado MIDI / Command+K);
+    // cuando la pista entra en silencio (Auto-Sleep), se congela y queda en 0% GPU.
+    const bool transportRunning = hasHostPos ? hostTransport : true;
+    const bool shouldAnimate    = transportRunning || signalActive;
+    hostPlayingAtomic.store (shouldAnimate, std::memory_order_relaxed);
 
-    if (retrigOn && transportRunning && (! wasHostPlaying || (hasPpq && ppqPos + 0.05 < lastHostPpq)))
-        motionFreePhase = 0.0;
+    const double cycleQuarterNotes = barsTable[static_cast<size_t> (rateIdx)] * 4.0;
+    const double freeHz            = syncOn ? ((bpm / 60.0) / cycleQuarterNotes) : freeHzTable[static_cast<size_t> (rateIdx)];
 
-    wasHostPlaying = transportRunning;
-    if (hasPpq) lastHostPpq = ppqPos;
-
-    double phase01 = motionFreePhase;
+    double phase01 = monitorFreePhase;
     if (transportRunning)
     {
-        if (syncOn)
+        if (retrigOn && (! wasHostPlaying || (hasPpq && ppqPos + 0.05 < lastHostPpq)))
+            motionFreePhase = 0.0;
+
+        if (syncOn && hasPpq)
         {
-            const double cycleQuarterNotes = barsTable[static_cast<size_t> (rateIdx)] * 4.0;
-            if (hasPpq)
-            {
-                const double p = std::fmod (std::max (0.0, ppqPos) / cycleQuarterNotes, 1.0);
-                phase01 = (p < 0.0) ? (p + 1.0) : p;
-                motionFreePhase = phase01;
-            }
-            else
-            {
-                const double hz = (bpm / 60.0) / cycleQuarterNotes;
-                motionFreePhase = std::fmod (motionFreePhase + static_cast<double> (blockSec) * hz, 1.0);
-                phase01 = motionFreePhase;
-            }
+            const double p = std::fmod (std::max (0.0, ppqPos) / cycleQuarterNotes, 1.0);
+            phase01 = (p < 0.0) ? (p + 1.0) : p;
+            motionFreePhase = phase01;
         }
         else
         {
-            const double hz = freeHzTable[static_cast<size_t> (rateIdx)];
-            motionFreePhase = std::fmod (motionFreePhase + static_cast<double> (blockSec) * hz, 1.0);
+            motionFreePhase = std::fmod (motionFreePhase + static_cast<double> (blockSec) * freeHz, 1.0);
             phase01 = motionFreePhase;
         }
+
+        // Deja sincronizada la fase de monitoreo para una transicion suave si luego se detiene
+        monitorFreePhase = phase01;
     }
+    else if (signalActive)
+    {
+        // Input Monitoring / MIDI sin Play: avanza monitorFreePhase sin tocar motionFreePhase!
+        monitorFreePhase = std::fmod (monitorFreePhase + static_cast<double> (blockSec) * freeHz, 1.0);
+        phase01 = monitorFreePhase;
+    }
+
+    wasHostPlaying = transportRunning;
+    if (hasPpq) lastHostPpq = ppqPos;
 
     if (revOn)
         phase01 = 1.0 - phase01;
@@ -971,10 +974,7 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         silentSamplesCount = 0;
     }
 
-    // Mantiene vivo el preview ligero de 360 Motion aunque la pista este en silencio (1 llamada/bloque ~0.001% CPU)
-    updateMotionAnimator (numSamples);
-
-    // Detector liviano de entrada para Smart Auto-Sleep (-100 dBFS = 1e-5)
+    // Detector liviano de entrada para Smart Auto-Sleep + Input Monitoring / MIDI sin Play (-100 dBFS = 1e-5)
     float maxInAbs = 0.0f;
     const int scanCh = std::min (2, buffer.getNumChannels());
     for (int ch = 0; ch < scanCh; ++ch)
@@ -992,7 +992,11 @@ void ShangriLiveStudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         isSleeping = false;
         silentSamplesCount = 0;
     }
-    else if (isSleeping)
+
+    // Actualiza 360 Motion con deteccion de senal real (Input Monitoring / Command+K / teclado MIDI)
+    updateMotionAnimator (numSamples, ! isSleeping);
+
+    if (maxInAbs <= 1.0e-5f && isSleeping)
     {
         buffer.clear();
         outputVuDb.store (-60.0f, std::memory_order_relaxed);
