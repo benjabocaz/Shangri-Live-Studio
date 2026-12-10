@@ -1605,6 +1605,7 @@ void MotionAnimatorPad::timerCallback()
     const float startDeg  = pMotionStart  != nullptr ? pMotionStart->load  (std::memory_order_relaxed) : 0.0f;
     const bool  revOn     = pMotionRev    != nullptr && (pMotionRev->load (std::memory_order_relaxed) >= 0.5f);
     const bool  active    = processor.isMotionAnimatorActive();
+    const bool  playing   = processor.isHostPlaying();
     const float phNow     = processor.getMotionPhase();
 
     std::uint8_t micMask = 0;
@@ -1635,26 +1636,32 @@ void MotionAnimatorPad::timerCallback()
                             || (mirrorIdx != lastMirror) || (micMask != lastMicMask)
                             || (active != lastActive) || (revOn != lastRev) || startChanged;
 
-    if (configChanged)
+    const bool playingChanged = (playing != lastPlaying);
+    if (configChanged || ! playing)
         clearAllTrails();
 
-    if (active)
+    bool animPosChanged = false;
+    std::array<float, 4> curAnimX {}, curAnimY {};
+    for (int s = 0; s < 4; ++s)
     {
-        for (int s = 0; s < 4; ++s)
+        const auto u = static_cast<size_t> (s);
+        float mx = curMicX[u], my = curMicY[u];
+        if (active)
+            processor.getAnimatedMicPos (s, mx, my);
+        curAnimX[u] = mx;
+        curAnimY[u] = my;
+        if (std::abs (mx - lastAnimX[u]) > 0.0005f || std::abs (my - lastAnimY[u]) > 0.0005f)
+            animPosChanged = true;
+
+        if (active && playing && (((micMask >> s) & 0x01u) != 0))
         {
-            const auto u = static_cast<size_t> (s);
-            if (((micMask >> s) & 0x01u) != 0)
-            {
-                float mx = 0.0f, my = 0.5f;
-                processor.getAnimatedMicPos (s, mx, my);
-                trailHead[u] = (trailHead[u] + 1) % TrailLen;
-                trails[u][static_cast<size_t> (trailHead[u])] = { mx, my };
-                trailCount[u] = std::min (TrailLen, trailCount[u] + 1);
-            }
-            else
-            {
-                trailCount[u] = 0;
-            }
+            trailHead[u] = (trailHead[u] + 1) % TrailLen;
+            trails[u][static_cast<size_t> (trailHead[u])] = { mx, my };
+            trailCount[u] = std::min (TrailLen, trailCount[u] + 1);
+        }
+        else
+        {
+            trailCount[u] = 0;
         }
     }
 
@@ -1663,7 +1670,8 @@ void MotionAnimatorPad::timerCallback()
     if (baseChanged)
         radarCacheDirty = true;
 
-    const bool changed = baseChanged || (active && std::abs (phNow - lastPhase) > 0.001f);
+    const bool changed = baseChanged || playingChanged || animPosChanged
+                      || (active && playing && std::abs (phNow - lastPhase) > 0.001f);
 
     if (changed)
     {
@@ -1674,6 +1682,7 @@ void MotionAnimatorPad::timerCallback()
         lastPlugMode = plugMode;
         lastMicMask  = micMask;
         lastActive   = active;
+        lastPlaying  = playing;
         lastRev      = revOn;
         lastPhase    = phNow;
         lastDepthX   = dX;
@@ -1682,6 +1691,8 @@ void MotionAnimatorPad::timerCallback()
         lastMicX     = curMicX;
         lastMicY     = curMicY;
         lastMicGain  = curMicG;
+        lastAnimX    = curAnimX;
+        lastAnimY    = curAnimY;
         repaint();
     }
 }
@@ -3602,14 +3613,25 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     };
     addAndMakeVisible (presetBox);
 
-    snapCenterBtn.setToggleState (true, juce::dontSendNotification);
-    snapCenterBtn.onClick = [this] { roomPad.setSnapToCenter (snapCenterBtn.getToggleState()); };
+    const bool savedSnap = static_cast<bool> (audioProcessor.apvts.state.getProperty ("snapCenter", true));
+    snapCenterBtn.setToggleState (savedSnap, juce::dontSendNotification);
+    roomPad.setSnapToCenter (savedSnap);
+    snapCenterBtn.onClick = [this]
+    {
+        const bool st = snapCenterBtn.getToggleState();
+        roomPad.setSnapToCenter (st);
+        audioProcessor.apvts.state.setProperty ("snapCenter", st, nullptr);
+    };
     addAndMakeVisible (snapCenterBtn);
 
-    link34Btn.setToggleState (true, juce::dontSendNotification);
+    const bool savedLink = static_cast<bool> (audioProcessor.apvts.state.getProperty ("link34", true));
+    link34Btn.setToggleState (savedLink, juce::dontSendNotification);
+    roomPad.setLinkShotguns (savedLink);
     link34Btn.onClick = [this]
     {
-        roomPad.setLinkShotguns (link34Btn.getToggleState());
+        const bool st = link34Btn.getToggleState();
+        roomPad.setLinkShotguns (st);
+        audioProcessor.apvts.state.setProperty ("link34", st, nullptr);
         updateEqSlotHeaderUI();
     };
     addAndMakeVisible (link34Btn);
@@ -4031,6 +4053,7 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     updateMotionMirrorUI       (pMotionMirror != nullptr ? static_cast<int> (pMotionMirror->load (std::memory_order_relaxed)) : 1);
     updateModeVisuals          (pMode != nullptr ? static_cast<int> (pMode->load (std::memory_order_relaxed)) : 1);
     setRightPanelTab           ((pMotionOn != nullptr && pMotionOn->load (std::memory_order_relaxed) >= 0.5f) ? 1 : 0);
+    lastStateRevision = audioProcessor.getStateRevision();
     startTimerHz (12);
 }
 
@@ -4050,10 +4073,32 @@ void ShangriLiveStudioEditor::endLinkedShotgunGesture()
     linkedShotgunPartnerIdx = -1;
 }
 
+void ShangriLiveStudioEditor::syncUiPrefsFromState()
+{
+    const auto rev = audioProcessor.getStateRevision();
+    if (rev == lastStateRevision)
+        return;
+    lastStateRevision = rev;
+
+    const bool savedSnap = static_cast<bool> (audioProcessor.apvts.state.getProperty ("snapCenter", true));
+    snapCenterBtn.setToggleState (savedSnap, juce::dontSendNotification);
+    roomPad.setSnapToCenter (savedSnap);
+
+    const bool savedLink = static_cast<bool> (audioProcessor.apvts.state.getProperty ("link34", true));
+    link34Btn.setToggleState (savedLink, juce::dontSendNotification);
+    roomPad.setLinkShotguns (savedLink);
+    updateEqSlotHeaderUI();
+
+    const int savedPreset = static_cast<int> (audioProcessor.apvts.state.getProperty ("currentPreset", 0));
+    presetBox.setSelectedItemIndex (std::clamp (savedPreset, 0, presetBox.getNumItems() - 1), juce::dontSendNotification);
+}
+
 void ShangriLiveStudioEditor::timerCallback()
 {
     if (! isShowing())
         return;
+
+    syncUiPrefsFromState();
 
     if (sourceBox.isPopupActive())
     {
