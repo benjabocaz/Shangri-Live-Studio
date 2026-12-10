@@ -39,7 +39,8 @@ struct SharedLiveAssets
     juce::Image frfrGuitarImg;
     juce::Image frfrBassImg;
     juce::Image lineDirectImg;
-    std::array<juce::Image, 4> micImgs; // 0: Stage Close, 1: FOH Pair, 2: Shotgun L, 3: Shotgun R
+    std::array<juce::Image, 4> micImgs;     // 0: Stage Close, 1: FOH Pair, 2: Shotgun L, 3: Shotgun R
+    std::array<juce::Image, 4> micHoloImgs; // Pre-baked mint hologram versions for animated stands (~0% GPU!)
 
 private:
     std::map<std::pair<int, int>, juce::Image> knobCapCache;
@@ -228,6 +229,7 @@ private:
     std::atomic<float>* pMotionDepthX = nullptr;
     std::atomic<float>* pMotionDepthY = nullptr;
     std::atomic<float>* pMotionStart = nullptr;
+    std::atomic<float>* pMotionRev = nullptr;
     std::atomic<float>* pRoom = nullptr;
     std::atomic<float>* pMode = nullptr;
     std::array<std::atomic<float>*, 4> pMotionMic {};
@@ -245,6 +247,7 @@ private:
     int lastRoom = -1;
     int lastPlugMode = -1;
     bool lastActive = false;
+    bool lastRev = false;
     std::uint8_t lastMicMask = 0;
     float lastDepthX = -1.0f, lastDepthY = -1.0f, lastStartDeg = -1.0f;
     std::array<float, 4> lastMicX { -9.0f, -9.0f, -9.0f, -9.0f };
@@ -279,7 +282,7 @@ private:
     int hitTestCell (juce::Point<float> pt) const noexcept;
 
     std::unique_ptr<juce::ParameterAttachment> shapeAtt;
-    int selectedShape = 7;
+    int selectedShape = 5;
     int hoveredShape = -1;
 };
 
