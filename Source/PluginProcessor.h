@@ -67,6 +67,29 @@ public:
     static bool isDepthOnlyShape (int shapeIdx) noexcept { return shapeIdx == 0 || shapeIdx == 1 || shapeIdx == 4; }
     static bool isPanOnlyShape   (int shapeIdx) noexcept { return shapeIdx == 2; }
 
+    // Monitoreo MONO rapido en Master
+    void setMonoCheck (bool mono) noexcept { monoCheckAtomic.store (mono, std::memory_order_relaxed); }
+    bool isMonoCheck() const noexcept      { return monoCheckAtomic.load (std::memory_order_relaxed); }
+
+    // Undo / Redo interno
+    bool canUndo() const noexcept { return undoManager.canUndo(); }
+    bool canRedo() const noexcept { return undoManager.canRedo(); }
+    void performUndo();
+    void performRedo();
+    void beginUndoTransaction (const juce::String& name = {}) { undoManager.beginNewTransaction (name); }
+
+    // Comparador A / B en memoria (0% CPU, incluye Custom Draw y sobrevive al cerrar ventana)
+    int  getActiveAbSlot() const noexcept { return activeAbSlot; }
+    void selectAbSlot (int slotIdx);
+    void copyActiveAbToOther();
+
+    // Gestor de Presets y Packs (.shpreset en ~/Library/Audio/Presets/Ben Bocaz Audio/Shangri-Live Studio)
+    static juce::File getPresetsRootFolder();
+    bool savePresetToFile (const juce::File& file) const;
+    bool loadPresetFromFile (const juce::File& file, bool keepIoGains);
+
+    // undoManager DEBE declararse antes que apvts para orden de construccion/destruccion seguro
+    juce::UndoManager undoManager;
     juce::AudioProcessorValueTreeState apvts;
 
 private:
@@ -78,6 +101,7 @@ private:
     }
 
     void updateFiltersAndChain (bool force = false);
+    void restoreCustomCurveFromState();
     void processSourceVoicingStage (juce::AudioBuffer<float>& buffer, bool roomOn);
     void updateMotionAnimator (int numSamples, bool signalActive);
     void processRoomStage (juce::AudioBuffer<float>& buffer, int modeIdx, bool roomOn, juce::AudioBuffer<float>* mainTapOut = nullptr);
@@ -105,6 +129,11 @@ private:
 
     std::atomic<float> outputVuDb { -60.0f };
     std::atomic<std::uint8_t> soloMask { 0 };
+    std::atomic<bool> monoCheckAtomic { false };
+
+    std::array<juce::ValueTree, 2> abSlots;
+    int  activeAbSlot = 0;
+    bool abInitialized = false;
 
     // Punteros cacheados de APVTS (cero busquedas de strings en el hilo de audio)
     std::atomic<float>* pMode = nullptr;
