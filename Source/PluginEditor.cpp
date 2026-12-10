@@ -4189,7 +4189,7 @@ void ShangriLiveStudioEditor::syncUiPrefsFromState()
 
     const juce::String savedPresetPath = audioProcessor.apvts.state.getProperty ("currentPresetPath").toString();
     const int savedPreset = static_cast<int> (audioProcessor.apvts.state.getProperty ("currentPreset", 0));
-    rebuildPresetMenu (savedPresetPath, savedPreset);
+    syncPresetBoxSelectionOnly (savedPresetPath, savedPreset);
     updateAbButtonsUI();
     updateUndoRedoButtonsUI();
     motionPad.repaint();
@@ -5151,6 +5151,35 @@ void ShangriLiveStudioEditor::rebuildPresetMenu (const juce::String& selectPathO
         }
     }
     if (! matched && selectFactoryIdx >= 0 && selectFactoryIdx < factoryNames.size())
+        targetMenuId = selectFactoryIdx + 1;
+
+    activePresetMenuId = targetMenuId;
+    presetBox.setSelectedId (targetMenuId, juce::dontSendNotification);
+}
+
+void ShangriLiveStudioEditor::syncPresetBoxSelectionOnly (const juce::String& selectPathOrEmpty, int selectFactoryIdx)
+{
+    if (presetEntries.empty())
+    {
+        rebuildPresetMenu (selectPathOrEmpty, selectFactoryIdx);
+        return;
+    }
+
+    int targetMenuId = 1;
+    bool matched = false;
+    if (selectPathOrEmpty.isNotEmpty())
+    {
+        for (const auto& e : presetEntries)
+        {
+            if (! e.isFactory && e.file.getFullPathName() == selectPathOrEmpty)
+            {
+                targetMenuId = e.menuId;
+                matched = true;
+                break;
+            }
+        }
+    }
+    if (! matched && selectFactoryIdx >= 0 && selectFactoryIdx < 40)
         targetMenuId = selectFactoryIdx + 1;
 
     activePresetMenuId = targetMenuId;
