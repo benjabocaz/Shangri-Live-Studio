@@ -166,6 +166,10 @@ private:
     std::atomic<float>* pEqHighFreq = nullptr;
     std::atomic<float>* pEqHigh = nullptr;
 
+    // EQ independiente por microfono ambiental (indices 0..2 = Mic 2:FOH, Mic 3:Shot L, Mic 4:Shot R)
+    std::array<std::atomic<float>*, 3> pMicEqOn {}, pMicEqType {}, pMicEqHpf {};
+    std::array<std::atomic<float>*, 3> pMicEqLowFreq {}, pMicEqLow {}, pMicEqMidFreq {}, pMicEqMid {}, pMicEqHighFreq {}, pMicEqHigh {};
+
     std::atomic<float>* pCompOn = nullptr;
     std::atomic<float>* pCompType = nullptr;
     std::atomic<float>* pCompThresh = nullptr;
@@ -203,6 +207,13 @@ private:
     std::array<std::atomic<float>, MotionCurveEval::CustomPoints> customCurveY {};
     int lastEqType = -1, lastLowF = -1, lastMidF = -1, lastHighF = -1;
     float lastHpf = -1.0f, lastLow = -99.0f, lastMid = -99.0f, lastHigh = -99.0f;
+    struct MicEqCache
+    {
+        bool on = false;
+        int type = -1, lowF = -1, midF = -1, highF = -1;
+        float hpf = -1.0f, low = -99.0f, mid = -99.0f, high = -99.0f;
+    };
+    std::array<MicEqCache, 3> lastMicEq {};
     int lastCompType = -1;
     float lastThresh = -99.0f;
     bool lastScLink = false, lastScFilter = false;
