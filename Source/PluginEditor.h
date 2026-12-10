@@ -109,6 +109,26 @@ public:
 };
 
 //==============================================================================
+// LiveMiniIconButton (Botones vectoriales nitidos para <, >, Undo y Redo en barra)
+//==============================================================================
+class LiveMiniIconButton : public juce::Button
+{
+public:
+    enum class IconType { Prev, Next, Undo, Redo };
+
+    LiveMiniIconButton (const juce::String& name, IconType type)
+        : juce::Button (name), iconType (type)
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+
+    void paintButton (juce::Graphics& g, bool isOver, bool isDown) override;
+
+private:
+    IconType iconType;
+};
+
+//==============================================================================
 // LivePanelTabButton (Pestana de rack con mini LED de estado activo independiente)
 //==============================================================================
 class LivePanelTabButton : public juce::Button
@@ -464,6 +484,8 @@ private:
     int selectedStand = 0;
     int hoveredStand = -1;
     juce::Point<float> dragOffset { 0.0f, 0.0f };
+    juce::Point<float> dragStartBase { 0.0f, 0.0f };
+    int dragAxisLock = 0; // 0: libre, 1: eje X, 2: eje Y (Shift + arrastre)
 
     // Capa estatica pre-horneada 2x + dirty-rect (~70% menos GPU con 360 Motion abierto!)
     juce::Image stageStaticCache;
@@ -498,6 +520,15 @@ private:
     void layoutControls();
     void openIRFileChooser();
     void applyFactoryPreset (int idx);
+    void rebuildPresetMenu (const juce::String& selectPathOrEmpty = {}, int selectFactoryIdx = -1);
+    void selectPresetByMenuId (int menuId);
+    void stepPreset (int delta);
+    void showPresetPackMenu();
+    void openSavePresetDialog();
+    void openImportPackDialog();
+    void updateAbButtonsUI();
+    void updateUndoRedoButtonsUI();
+    void updateChamberDecayFormatting (int chamberIdx);
     void updateSoloButtonsUI();
     void syncUiPrefsFromState();
     void updateSelectedStandButtonsUI (int selIdx);
@@ -530,6 +561,7 @@ private:
     std::array<std::atomic<float>*, 4> pEqSlotOn {};
     std::array<std::atomic<float>*, 4> pEqSlotType {};
     std::atomic<float>* pChamberOn = nullptr;
+    std::atomic<float>* pChamberType = nullptr;
     std::atomic<float>* pMotionOn = nullptr;
     std::atomic<float>* pMotionMode = nullptr;
     std::atomic<float>* pMotionMirror = nullptr;
@@ -549,6 +581,22 @@ private:
     int lastModeIdx = -1;
     int lastEqModelIdx = -1;
     int lastSourceForMonIdx = -1;
+    int lastChamberTypeIdx = -1;
+    bool lastCanUndo = false;
+    bool lastCanRedo = false;
+    int lastAbSlotUi = -1;
+
+    struct PresetEntry
+    {
+        int menuId = 1;
+        bool isFactory = true;
+        int factoryIdx = 0;
+        juce::String bankName;
+        juce::String displayName;
+        juce::File file;
+    };
+    std::vector<PresetEntry> presetEntries;
+    int activePresetMenuId = 1;
     bool lastHqBtnState = true;
     std::uint32_t lastStateRevision = 0;
     bool lastMotionSyncState = true;
@@ -557,7 +605,17 @@ private:
     juce::String lastIrName;
 
     juce::Label presetLbl;
+    LiveMiniIconButton prevPresetBtn { "PrevPreset", LiveMiniIconButton::IconType::Prev };
     juce::ComboBox presetBox;
+    LiveMiniIconButton nextPresetBtn { "NextPreset", LiveMiniIconButton::IconType::Next };
+    juce::TextButton presetMenuBtn { "PACK" };
+    juce::TextButton abABtn    { "A" };
+    juce::TextButton abBBtn    { "B" };
+    juce::TextButton abCopyBtn { "A>B" };
+    LiveMiniIconButton undoBtn { "Undo", LiveMiniIconButton::IconType::Undo };
+    LiveMiniIconButton redoBtn { "Redo", LiveMiniIconButton::IconType::Redo };
+    juce::ToggleButton monoCheckBtn { "MONO" };
+    juce::ToggleButton ioLockBtn    { "IN/OUT LOCK" };
     juce::ToggleButton snapCenterBtn { "SNAP CENTER" };
     juce::ToggleButton link34Btn     { "LINK 3+4" };
     juce::TextButton centerSelBtn    { "CENTER MIC" };
