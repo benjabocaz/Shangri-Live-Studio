@@ -1259,30 +1259,6 @@ void ShangriLiveStudioProcessor::restoreCustomCurveFromState()
     }
 }
 
-void ShangriLiveStudioProcessor::performUndo()
-{
-    if (undoManager.undo())
-    {
-        restoreCustomCurveFromState();
-        silentSamplesCount = 0;
-        isSleeping = false;
-        stateRevision.fetch_add (1, std::memory_order_relaxed);
-        needsFilterRefresh.store (true, std::memory_order_release);
-    }
-}
-
-void ShangriLiveStudioProcessor::performRedo()
-{
-    if (undoManager.redo())
-    {
-        restoreCustomCurveFromState();
-        silentSamplesCount = 0;
-        isSleeping = false;
-        stateRevision.fetch_add (1, std::memory_order_relaxed);
-        needsFilterRefresh.store (true, std::memory_order_release);
-    }
-}
-
 void ShangriLiveStudioProcessor::selectAbSlot (int slotIdx)
 {
     const int target = (slotIdx == 1) ? 1 : 0;
