@@ -71,11 +71,6 @@ public:
     void setMonoCheck (bool mono) noexcept { monoCheckAtomic.store (mono, std::memory_order_relaxed); }
     bool isMonoCheck() const noexcept      { return monoCheckAtomic.load (std::memory_order_relaxed); }
 
-    // Undo / Redo interno
-    bool canUndo() const noexcept { return undoManager.canUndo(); }
-    bool canRedo() const noexcept { return undoManager.canRedo(); }
-    void performUndo();
-    void performRedo();
     void beginUndoTransaction (const juce::String& name = {}) { undoManager.beginNewTransaction (name); }
 
     // Comparador A / B en memoria (0% CPU, incluye Custom Draw y sobrevive al cerrar ventana)
