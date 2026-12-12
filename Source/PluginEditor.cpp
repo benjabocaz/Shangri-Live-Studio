@@ -3768,10 +3768,6 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     canvasRoot.addAndMakeVisible (abBBtn);
     canvasRoot.addAndMakeVisible (abCopyBtn);
 
-    undoBtn.onClick = [this] { audioProcessor.performUndo(); updateUndoRedoButtonsUI(); motionPad.repaint(); };
-    redoBtn.onClick = [this] { audioProcessor.performRedo(); updateUndoRedoButtonsUI(); motionPad.repaint(); };
-    canvasRoot.addAndMakeVisible (undoBtn);
-    canvasRoot.addAndMakeVisible (redoBtn);
 
     const bool savedMono = static_cast<bool> (audioProcessor.apvts.state.getProperty ("monoCheck", false));
     monoCheckBtn.setToggleState (savedMono, juce::dontSendNotification);
@@ -4250,7 +4246,6 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     setRightPanelTab           ((pMotionOn != nullptr && pMotionOn->load (std::memory_order_relaxed) >= 0.5f) ? 1 : 0);
     updateChamberDecayFormatting (pChamberType != nullptr ? static_cast<int> (pChamberType->load (std::memory_order_relaxed)) : 1);
     updateAbButtonsUI();
-    updateUndoRedoButtonsUI();
     updateViewModeButtonsUI();
     updateRackStageStatusUI();
     lastStateRevision = audioProcessor.getStateRevision();
@@ -4313,7 +4308,6 @@ void ShangriLiveStudioEditor::syncUiPrefsFromState()
     const int savedPreset = static_cast<int> (audioProcessor.apvts.state.getProperty ("currentPreset", 0));
     syncPresetBoxSelectionOnly (savedPresetPath, savedPreset);
     updateAbButtonsUI();
-    updateUndoRedoButtonsUI();
     motionPad.repaint();
 }
 
@@ -4321,6 +4315,12 @@ void ShangriLiveStudioEditor::timerCallback()
 {
     if (! isShowing())
         return;
+
+    if (viewSwitchGraceTicks > 0)
+    {
+        if (--viewSwitchGraceTicks == 0)
+            resized();
+    }
 
     if (uiScaleDirty && ! juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown())
     {
@@ -4390,9 +4390,6 @@ void ShangriLiveStudioEditor::timerCallback()
     const int chNow = pChamberType != nullptr ? static_cast<int> (pChamberType->load (std::memory_order_relaxed)) : 1;
     if (chNow != lastChamberTypeIdx)
         updateChamberDecayFormatting (chNow);
-
-    if (audioProcessor.canUndo() != lastCanUndo || audioProcessor.canRedo() != lastCanRedo)
-        updateUndoRedoButtonsUI();
 
     if (audioProcessor.getActiveAbSlot() != lastAbSlotUi)
         updateAbButtonsUI();
@@ -4640,25 +4637,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
         setParam ("mic4X", x4); setParam ("mic4Y", y4); setParam ("mic4Gain", g4);
     };
 
-    auto setMicEq = [&] (int micNum, int typeIdx, float hpfHz,
-                         int lowF, float lowDb, int midF, float midDb, int highF, float highDb)
-    {
-        const juce::String pfx = "eqMic" + juce::String (micNum);
-        setParam (pfx + "On", 1.0f);
-        setParam (pfx + "Type", static_cast<float> (typeIdx));
-        setParam (pfx + "Hpf", hpfHz);
-        setParam (pfx + "LowFreq",  static_cast<float> (lowF));  setParam (pfx + "Low",  lowDb);
-        setParam (pfx + "MidFreq",  static_cast<float> (midF));  setParam (pfx + "Mid",  midDb);
-        setParam (pfx + "HighFreq", static_cast<float> (highF)); setParam (pfx + "High", highDb);
-    };
-
-    auto setShotEq = [&] (int typeIdx, float hpfHz,
-                          int lowF, float lowDb, int midF, float midDb, int highF, float highDb)
-    {
-        setMicEq (3, typeIdx, hpfHz, lowF, lowDb, midF, midDb, highF, highDb);
-        setMicEq (4, typeIdx, hpfHz, lowF, lowDb, midF, midDb, highF, highDb);
-    };
-
     audioProcessor.setSoloMask (0);
     updateSoloButtonsUI();
 
@@ -4735,9 +4713,9 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
     switch (idx)
     {
         // =====================================================================
-        // 01. DEFAULT — BLANK CANVAS (Stage ON: 1:CLOSE + Shotguns sutiles, EQ & Comp ON en 0 dB)
+        // 00. DEFAULT — BLANK CANVAS (Stage ON: 1:CLOSE + Shotguns sutiles, EQ & Comp ON en 0 dB)
         // =====================================================================
-        case 0: // 01. Default - Blank Canvas
+        case 0: // 00. Default - Blank Canvas
             setParam ("source", 0.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f);
             setMics (0.0f, 0.16f, 1.00f, -0.28f, 0.52f, 0.00f, -0.58f, 0.80f, 0.18f, 0.58f, 0.80f, 0.18f);
             setParam ("liveFxOn", 0.0f); setParam ("chamberOn", 0.0f); setParam ("motionOn", 0.0f);
@@ -4756,8 +4734,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.18f);
             setParam ("eqHpf", 95.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.4f);
             setParam ("compType", 0.0f); setParam ("compThresh", -18.0f); setParam ("compMix", 0.85f); setParam ("compScFilter", 1.0f);
-            setMicEq (2, 3, 220.0f, 2, 0.0f, 0, -2.0f, 2, 1.0f);
-            setShotEq (1, 250.0f, 2, 0.0f, 2, -1.6f, 3, 1.8f);
             break;
 
         case 2: // 02. Vocal - Club Intimate Lead (Tape Slap)
@@ -4779,8 +4755,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.14f);
             setParam ("eqHpf", 85.0f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 4.0f); setParam ("eqHigh", 1.5f);
             setParam ("compType", 1.0f); setParam ("compThresh", -18.0f); setParam ("compMix", 0.90f); setParam ("compScFilter", 1.0f);
-            setMicEq (2, 3, 210.0f, 2, 0.0f, 0, -1.8f, 2, 1.2f);
-            setShotEq (1, 240.0f, 2, 0.0f, 2, -1.5f, 4, 2.0f);
             break;
 
         case 4: // 04. Vocal - Arena Ballad (Long Throw + Bloom)
@@ -4792,7 +4766,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.12f);
             setParam ("eqHpf", 90.0f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -2.0f); setParam ("eqHighFreq", 4.0f); setParam ("eqHigh", 2.0f);
             setParam ("compType", 1.0f); setParam ("compThresh", -17.5f); setParam ("compScFilter", 1.0f);
-            setShotEq (1, 260.0f, 2, 0.0f, 2, -1.8f, 4, 2.4f);
             break;
 
         case 5: // 05. Vocal - Close Mic NY Crush (Upfront FOH)
@@ -4816,8 +4789,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("chamberOn", 1.0f); setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.24f); setParam ("chamberWidth", 1.32f);
             setParam ("eqType", 3.0f); setParam ("eqHpf", 150.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.4f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 2.0f);
             setParam ("compType", 1.0f); setParam ("compThresh", -19.0f); setParam ("compScFilter", 1.0f);
-            setMicEq (2, 3, 230.0f, 2, 0.0f, 2, -2.0f, 3, 1.8f);
-            setShotEq (1, 260.0f, 2, 0.0f, 2, -1.6f, 4, 2.2f);
             break;
 
         case 7: // 07. Vocal - Tight Club Haas Doubler (L/R)
@@ -4957,8 +4928,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.2f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.2f);
             setParam ("compType", 0.0f); setParam ("compThresh", -20.0f); setParam ("compMix", 0.85f); setParam ("compScFilter", 1.0f);
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.40f);
-            setMicEq (2, 2, 110.0f, 1, 1.2f, 0, -2.0f, 1, -1.4f);
-            setShotEq (0, 130.0f, 1, 1.4f, 0, -2.2f, 0, -1.6f);
             break;
 
         case 20: // 20. Drums - Concert Hall Big Kit (34m)
@@ -4969,8 +4938,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.0f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.4f);
             setParam ("compType", 0.0f); setParam ("compThresh", -20.0f); setParam ("compScFilter", 1.0f);
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.42f);
-            setMicEq (2, 0, 100.0f, 1, 1.4f, 0, -2.0f, 0, -1.4f);
-            setShotEq (0, 120.0f, 1, 1.8f, 0, -2.2f, 0, -1.8f);
             break;
 
         case 21: // 21. Drums - Stadium Massive Arena (65m)
@@ -4981,8 +4948,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.2f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.2f);
             setParam ("compType", 0.0f); setParam ("compThresh", -21.0f); setParam ("compScFilter", 1.0f);
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.46f);
-            setMicEq (2, 0, 95.0f, 1, 1.6f, 0, -2.2f, 0, -1.8f);
-            setShotEq (0, 115.0f, 1, 2.0f, 0, -2.4f, 0, -2.2f);
             break;
 
         case 22: // 22. Drums - Transient-Safe Arena Bloom (Attack)
@@ -4993,7 +4958,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 1.8f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.6f);
             setParam ("compType", 0.0f); setParam ("compThresh", -18.5f); setParam ("compMix", 0.75f); setParam ("compScFilter", 1.0f);
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.44f);
-            setShotEq (3, 130.0f, 2, 0.0f, 0, -2.0f, 1, -1.4f);
             break;
 
         case 23: // 23. Drums - Close Mic NY Slam + Clean Hall
@@ -5049,7 +5013,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.24f);
             setParam ("eqHpf", 80.0f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 1.2f);
             setParam ("compType", 1.0f); setParam ("compThresh", -16.5f); setParam ("compScFilter", 1.0f);
-            setShotEq (3, 180.0f, 2, 0.0f, 0, -2.0f, 1, 1.2f);
             break;
 
         case 28: // 28. Guitar - NAM / Pedalboard Line Direct Stadium
@@ -5074,7 +5037,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setMics (0.0f, 0.18f, 0.96f, 0.0f, 0.52f, 0.40f, -0.78f, 0.82f, 0.30f, 0.78f, 0.82f, 0.30f);
             setParam ("eqType", 0.0f); setParam ("consoleDrive", 0.22f); setParam ("eqHpf", 78.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.4f);
             setParam ("compType", 1.0f); setParam ("compThresh", -16.0f); setParam ("compMix", 0.70f);
-            setShotEq (3, 175.0f, 2, 0.0f, 0, -1.8f, 2, 1.2f);
             break;
 
         case 31: // 31. Guitar - 360 Natural Microshift (Organic Drift, MIR:XY non-cyclic human width!)
@@ -5151,7 +5113,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.16f);
             setParam ("eqHpf", 38.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.2f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 1.4f);
             setParam ("compType", 2.0f); setParam ("compThresh", -14.5f); setParam ("compScFilter", 1.0f);
-            setShotEq (3, 150.0f, 2, 0.0f, 0, -1.6f, 2, 1.4f);
             break;
 
         case 38: // 38. PA System - Line Array + Subs (Stadium FOH)
@@ -5161,8 +5122,6 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 3.0f); setParam ("eqTubeModel", 3.0f); setParam ("consoleDrive", 0.14f);
             setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.2f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.0f);
             setParam ("compType", 2.0f); setParam ("compThresh", -15.0f); setParam ("compScFilter", 1.0f);
-            setMicEq (2, 3, 125.0f, 2, 0.0f, 0, -1.6f, 2, 1.0f);
-            setShotEq (3, 160.0f, 2, 0.0f, 0, -1.8f, 2, 1.2f);
             break;
 
         case 39: // 39. PA System - JBL Wedge Stage Re-Mic (Club)
@@ -5199,92 +5158,109 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
 
 void ShangriLiveStudioEditor::rebuildPresetMenu (const juce::String& selectPathOrEmpty, int selectFactoryIdx)
 {
-    static const juce::StringArray factoryNames {
-        "01. Default - Blank Canvas",
-        "02. Vocal - Stadium Rock Lead (Slap + Throw)",
-        "03. Vocal - Club Intimate Lead (Tape Slap)",
-        "04. Vocal - Concert Hall Epic Arena",
-        "05. Vocal - Arena Ballad (Long Throw + Bloom)",
-        "06. Vocal - Close Mic NY Crush (Upfront FOH)",
-        "07. Vocal - Backing Choir 360 Stage Arch",
-        "08. Vocal - Tight Club Haas Doubler (L/R)",
-        "09. Vocal - Pure Parallel Slap & Throw (No Stage)",
-        "10. 360 Microshift - F-B Linear Push-Pull (MIR:XY)",
-        "11. 360 Breath - F-B Smooth Groove (Start 0 deg)",
-        "12. 360 Pan - L-R Beat Ping-Pong (Start 270 deg)",
-        "13. 360 Cross - Diagonal Stadium X (MIR: X)",
-        "14. 360 Swell - Reverse Rush Ramp (85% Slow)",
-        "15. 360 Arch - Dry Center / Deep Sides (Stage Arch)",
-        "16. 360 Pendulum - Wide Sides / Deep Center (U-Arc)",
-        "17. 360 Doppler - Stadium 65m Fly-By (Circle 360)",
-        "18. 360 Quad - 4-Corner Arena Tour (Square)",
-        "19. 360 Bloom - Mono-to-Wide Cinema (V-Bloom)",
-        "20. Drums - Venue Club Punch (24m)",
-        "21. Drums - Concert Hall Big Kit (34m)",
-        "22. Drums - Stadium Massive Arena (65m)",
-        "23. Drums - Transient-Safe Arena Bloom (Attack)",
-        "24. Drums - Close Mic NY Slam + Clean Hall",
-        "25. Drums - 360 Infinity Hall Swirl (Close Fixed)",
-        "26. Drums - 360 Backbeat Comb Phaser (F-B Smooth)",
-        "27. Guitar - Venue Rock Cab Live (Mono)",
-        "28. Guitar - Stadium Wide Stereo Wall",
-        "29. Guitar - NAM / Pedalboard Line Direct Stadium",
-        "30. Guitar - NAM / Modeler FRFR White 12\" Club",
-        "31. Guitar - Dual Stereo FRFR Rig (Concert Hall)",
-        "32. Guitar - 360 Natural Microshift (Organic Drift)",
-        "33. Guitar - 360 Variable Haas Wall (F-B Linear)",
-        "34. Bass - Venue Live Amp Weight (El Gringo NY)",
-        "35. Bass - Modern Rig FRFR 15\" Arena",
-        "36. Bass - Stadium Sub Anchor + Close Crush",
-        "37. Synth / Keys - 360 Organic Drift Space (Stadium)",
-        "38. Full Band - Concert Hall Broadcast Mix",
-        "39. PA System - Line Array + Subs (Stadium FOH)",
-        "40. PA System - JBL Wedge Stage Re-Mic (Club)",
-        "41. Aux 100% Wet - Concert Hall Reverb Bus"
+    struct FactoryDef
+    {
+        const char* category;
+        const char* name;
     };
+
+    static constexpr std::array<FactoryDef, 41> factoryDefs {{
+        { "",                   "00. Default - Blank Canvas" },
+        { "Vocals",             "01. Vocal - Stadium Rock Lead (Slap + Throw)" },
+        { "Vocals",             "02. Vocal - Club Intimate Lead (Tape Slap)" },
+        { "Vocals",             "03. Vocal - Concert Hall Epic Arena" },
+        { "Vocals",             "04. Vocal - Arena Ballad (Long Throw + Bloom)" },
+        { "Vocals",             "05. Vocal - Close Mic NY Crush (Upfront FOH)" },
+        { "Vocals",             "06. Vocal - Backing Choir 360 Stage Arch" },
+        { "Vocals",             "07. Vocal - Tight Club Haas Doubler (L/R)" },
+        { "Vocals",             "08. Vocal - Pure Parallel Slap & Throw (No Stage)" },
+        { "360 Motion",         "09. 360 Microshift - F-B Linear Push-Pull (MIR:XY)" },
+        { "360 Motion",         "10. 360 Breath - F-B Smooth Groove (Start 0 deg)" },
+        { "360 Motion",         "11. 360 Pan - L-R Beat Ping-Pong (Start 270 deg)" },
+        { "360 Motion",         "12. 360 Cross - Diagonal Stadium X (MIR: X)" },
+        { "360 Motion",         "13. 360 Swell - Reverse Rush Ramp (85% Slow)" },
+        { "360 Motion",         "14. 360 Arch - Dry Center / Deep Sides (Stage Arch)" },
+        { "360 Motion",         "15. 360 Pendulum - Wide Sides / Deep Center (U-Arc)" },
+        { "360 Motion",         "16. 360 Doppler - Stadium 65m Fly-By (Circle 360)" },
+        { "360 Motion",         "17. 360 Quad - 4-Corner Arena Tour (Square)" },
+        { "360 Motion",         "18. 360 Bloom - Mono-to-Wide Cinema (V-Bloom)" },
+        { "Drums",              "19. Drums - Venue Club Punch (24m)" },
+        { "Drums",              "20. Drums - Concert Hall Big Kit (34m)" },
+        { "Drums",              "21. Drums - Stadium Massive Arena (65m)" },
+        { "Drums",              "22. Drums - Transient-Safe Arena Bloom (Attack)" },
+        { "Drums",              "23. Drums - Close Mic NY Slam + Clean Hall" },
+        { "Drums",              "24. Drums - 360 Infinity Hall Swirl (Close Fixed)" },
+        { "Drums",              "25. Drums - 360 Backbeat Comb Phaser (F-B Smooth)" },
+        { "Guitars",            "26. Guitar - Venue Rock Cab Live (Mono)" },
+        { "Guitars",            "27. Guitar - Stadium Wide Stereo Wall" },
+        { "Guitars",            "28. Guitar - NAM / Pedalboard Line Direct Stadium" },
+        { "Guitars",            "29. Guitar - NAM / Modeler FRFR White 12\" Club" },
+        { "Guitars",            "30. Guitar - Dual Stereo FRFR Rig (Concert Hall)" },
+        { "Guitars",            "31. Guitar - 360 Natural Microshift (Organic Drift)" },
+        { "Guitars",            "32. Guitar - 360 Variable Haas Wall (F-B Linear)" },
+        { "Bass & Keys",        "33. Bass - Venue Live Amp Weight (El Gringo NY)" },
+        { "Bass & Keys",        "34. Bass - Modern Rig FRFR 15\" Arena" },
+        { "Bass & Keys",        "35. Bass - Stadium Sub Anchor + Close Crush" },
+        { "Bass & Keys",        "36. Synth / Keys - 360 Organic Drift Space (Stadium)" },
+        { "Band, PA & Aux",     "37. Full Band - Concert Hall Broadcast Mix" },
+        { "Band, PA & Aux",     "38. PA System - Line Array + Subs (Stadium FOH)" },
+        { "Band, PA & Aux",     "39. PA System - JBL Wedge Stage Re-Mic (Club)" },
+        { "Band, PA & Aux",     "40. Aux 100% Wet - Concert Hall Reverb Bus" }
+    }};
 
     presetEntries.clear();
     presetBox.clear (juce::dontSendNotification);
 
-    presetBox.addSectionHeading ("FACTORY (41)");
-    for (int i = 0; i < factoryNames.size(); ++i)
+    auto* rootMenu = presetBox.getRootMenu();
+    if (rootMenu != nullptr)
     {
-        const int id = i + 1;
-        presetBox.addItem (factoryNames[i], id);
-        PresetEntry e;
-        e.menuId      = id;
-        e.isFactory   = true;
-        e.factoryIdx  = i;
-        e.bankName    = "Factory";
-        e.displayName = factoryNames[i];
-        presetEntries.push_back (e);
+        rootMenu->addItem (1, factoryDefs[0].name);
+        {
+            PresetEntry e;
+            e.menuId      = 1;
+            e.isFactory   = true;
+            e.factoryIdx  = 0;
+            e.bankName    = "Factory";
+            e.displayName = factoryDefs[0].name;
+            presetEntries.push_back (e);
+        }
+
+        rootMenu->addSeparator();
+        rootMenu->addSectionHeader ("FACTORY");
+
+        static constexpr std::array<const char*, 6> categories {
+            "Vocals", "360 Motion", "Drums", "Guitars", "Bass & Keys", "Band, PA & Aux"
+        };
+
+        for (const char* cat : categories)
+        {
+            juce::PopupMenu sub;
+            for (int i = 1; i < static_cast<int> (factoryDefs.size()); ++i)
+            {
+                const auto& def = factoryDefs[static_cast<size_t> (i)];
+                if (juce::String (def.category) != cat) continue;
+                const int id = i + 1;
+                sub.addItem (id, def.name);
+
+                PresetEntry e;
+                e.menuId      = id;
+                e.isFactory   = true;
+                e.factoryIdx  = i;
+                e.bankName    = cat;
+                e.displayName = def.name;
+                presetEntries.push_back (e);
+            }
+            rootMenu->addSubMenu (cat, sub);
+        }
     }
 
     int nextId = 100;
     const auto rootDir = ShangriLiveStudioProcessor::getPresetsRootFolder();
-    if (rootDir.isDirectory())
+    if (rootDir.isDirectory() && rootMenu != nullptr)
     {
         juce::Array<juce::File> rootFiles;
         rootDir.findChildFiles (rootFiles, juce::File::findFiles, false, "*.shpreset;*.xml");
         rootFiles.sort();
-        if (! rootFiles.isEmpty())
-        {
-            presetBox.addSeparator();
-            presetBox.addSectionHeading ("CUSTOM");
-            for (const auto& f : rootFiles)
-            {
-                const int id = nextId++;
-                const auto name = f.getFileNameWithoutExtension();
-                presetBox.addItem (name, id);
-                PresetEntry e;
-                e.menuId      = id;
-                e.isFactory   = false;
-                e.bankName    = "Custom";
-                e.displayName = name;
-                e.file        = f;
-                presetEntries.push_back (e);
-            }
-        }
 
         juce::Array<juce::File> bankDirs;
         rootDir.findChildFiles (bankDirs, juce::File::findDirectories, false);
@@ -5298,6 +5274,37 @@ void ShangriLiveStudioEditor::rebuildPresetMenu (const juce::String& selectPathO
             if (! d.getFileName().equalsIgnoreCase ("User"))
                 orderedDirs.push_back (d);
 
+        bool addedUserHeader = false;
+        auto ensureUserHeader = [&]
+        {
+            if (! addedUserHeader)
+            {
+                rootMenu->addSeparator();
+                rootMenu->addSectionHeader ("USER / PACKS");
+                addedUserHeader = true;
+            }
+        };
+
+        if (! rootFiles.isEmpty())
+        {
+            ensureUserHeader();
+            juce::PopupMenu customSub;
+            for (const auto& f : rootFiles)
+            {
+                const int id = nextId++;
+                const auto name = f.getFileNameWithoutExtension();
+                customSub.addItem (id, name);
+                PresetEntry e;
+                e.menuId      = id;
+                e.isFactory   = false;
+                e.bankName    = "Custom";
+                e.displayName = name;
+                e.file        = f;
+                presetEntries.push_back (e);
+            }
+            rootMenu->addSubMenu ("Custom", customSub);
+        }
+
         for (const auto& dir : orderedDirs)
         {
             juce::Array<juce::File> files;
@@ -5305,13 +5312,13 @@ void ShangriLiveStudioEditor::rebuildPresetMenu (const juce::String& selectPathO
             files.sort();
             if (files.isEmpty()) continue;
 
-            presetBox.addSeparator();
-            presetBox.addSectionHeading (dir.getFileName().toUpperCase());
+            ensureUserHeader();
+            juce::PopupMenu bankSub;
             for (const auto& f : files)
             {
                 const int id = nextId++;
                 const auto name = f.getFileNameWithoutExtension();
-                presetBox.addItem ("[" + dir.getFileName() + "] " + name, id);
+                bankSub.addItem (id, name);
                 PresetEntry e;
                 e.menuId      = id;
                 e.isFactory   = false;
@@ -5320,6 +5327,7 @@ void ShangriLiveStudioEditor::rebuildPresetMenu (const juce::String& selectPathO
                 e.file        = f;
                 presetEntries.push_back (e);
             }
+            rootMenu->addSubMenu (dir.getFileName(), bankSub);
         }
     }
 
@@ -5337,7 +5345,7 @@ void ShangriLiveStudioEditor::rebuildPresetMenu (const juce::String& selectPathO
             }
         }
     }
-    if (! matched && selectFactoryIdx >= 0 && selectFactoryIdx < factoryNames.size())
+    if (! matched && selectFactoryIdx >= 0 && selectFactoryIdx < static_cast<int> (factoryDefs.size()))
         targetMenuId = selectFactoryIdx + 1;
 
     activePresetMenuId = targetMenuId;
@@ -5397,7 +5405,6 @@ void ShangriLiveStudioEditor::selectPresetByMenuId (int menuId)
                 updateChamberDecayFormatting (finalCh);
                 updateMotionModeUI   (pMotionMode   != nullptr ? static_cast<int> (pMotionMode->load (std::memory_order_relaxed))   : 0);
                 updateMotionMirrorUI (pMotionMirror != nullptr ? static_cast<int> (pMotionMirror->load (std::memory_order_relaxed)) : 1);
-                updateUndoRedoButtonsUI();
                 motionPad.repaint();
                 roomPad.invalidateStage();
             }
@@ -5576,16 +5583,6 @@ void ShangriLiveStudioEditor::updateAbButtonsUI()
     abCopyBtn.setButtonText (lastAbSlotUi == 0 ? "A>B" : "B>A");
 }
 
-void ShangriLiveStudioEditor::updateUndoRedoButtonsUI()
-{
-    lastCanUndo = audioProcessor.canUndo();
-    lastCanRedo = audioProcessor.canRedo();
-    undoBtn.setEnabled (lastCanUndo);
-    redoBtn.setEnabled (lastCanRedo);
-    undoBtn.repaint();
-    redoBtn.repaint();
-}
-
 void ShangriLiveStudioEditor::updateChamberDecayFormatting (int chamberIdx)
 {
     lastChamberTypeIdx = std::clamp (chamberIdx, 0, 4);
@@ -5718,19 +5715,23 @@ void ShangriLiveStudioEditor::setViewMode (LiveViewMode nextMode)
     if (wasRack != isRack)
     {
         const juce::ScopedValueSetter<bool> switchGuard (isSwitchingViewMode, true);
+        viewSwitchGraceTicks = 5;
         const float sc = std::clamp (uiScaleDirty ? pendingUiScale : lastSavedUiScale, 0.75f, 1.35f);
+        const double aspect = 1260.0 / static_cast<double> (logH);
         const int targetW = static_cast<int> (std::round (1260.0f * sc));
-        const int targetH = static_cast<int> (std::round (static_cast<float> (logH) * sc));
+        const int targetH = static_cast<int> (std::round (static_cast<double> (targetW) / aspect));
+        const int minW = 945, maxW = 1701;
+        const int minH = static_cast<int> (std::floor (static_cast<double> (minW) / aspect));
+        const int maxH = static_cast<int> (std::ceil  (static_cast<double> (maxW) / aspect));
 
         canvasRoot.setTransform (juce::AffineTransform::scale (sc));
 
         if (auto* c = getConstrainer())
             c->setFixedAspectRatio (0.0);
-        setResizeLimits (945, static_cast<int> (std::round (logH * 0.75f)),
-                         1701, static_cast<int> (std::round (logH * 1.35f)));
+        setResizeLimits (minW, minH, maxW, maxH);
         setSize (targetW, targetH);
         if (auto* c = getConstrainer())
-            c->setFixedAspectRatio (1260.0 / static_cast<double> (logH));
+            c->setFixedAspectRatio (aspect);
     }
 
     repaint();
@@ -5756,13 +5757,21 @@ void ShangriLiveStudioEditor::updateRackStageStatusUI()
 
 void ShangriLiveStudioEditor::resized()
 {
-    const float scaleX = static_cast<float> (getWidth()) / 1260.0f;
-    const float scale  = std::clamp (scaleX, 0.75f, 1.35f);
-    const float offX   = std::max (0.0f, (static_cast<float> (getWidth()) - 1260.0f * scale) * 0.5f);
-    // Anclado arriba (offY = 0) y escalado por ancho: cero salto/encogimiento mientras Logic ajusta la ventana AU!
-    canvasRoot.setTransform (juce::AffineTransform::scale (scale).translated (offX, 0.0f));
+    // Reposiciona el ResizableCornerComponent nativo de JUCE en Rack (470px) y Studio/Stage (790px)!
+    juce::AudioProcessorEditor::resized();
 
-    if (! isSwitchingViewMode && std::abs (scale - pendingUiScale) > 0.003f)
+    const float logH   = (viewMode == LiveViewMode::Rack) ? 470.0f : 790.0f;
+    const float scaleX = static_cast<float> (getWidth())  / 1260.0f;
+    const float scaleY = static_cast<float> (getHeight()) / logH;
+
+    const bool inSwitch  = isSwitchingViewMode || (viewSwitchGraceTicks > 0);
+    const float rawScale = inSwitch ? scaleX : std::min (scaleX, scaleY);
+    const float scale    = std::clamp (rawScale, 0.75f, 1.35f);
+    const float offX     = std::max (0.0f, (static_cast<float> (getWidth())  - 1260.0f * scale) * 0.5f);
+    const float offY     = inSwitch ? 0.0f : std::max (0.0f, (static_cast<float> (getHeight()) - logH * scale) * 0.5f);
+    canvasRoot.setTransform (juce::AffineTransform::scale (scale).translated (offX, offY));
+
+    if (! inSwitch && std::abs (scale - pendingUiScale) > 0.003f)
     {
         pendingUiScale = scale;
         uiScaleDirty   = true;
@@ -5778,22 +5787,20 @@ void ShangriLiveStudioEditor::layoutControls()
     vuMeter.setBounds       (812, 6,  312, 56);
     vuModeBtn.setBounds     (1134, 20, 94, 26);
 
-    presetLbl.setBounds     (26,  73, 48,  22);
-    prevPresetBtn.setBounds (76,  73, 22,  22);
-    presetBox.setBounds     (100, 73, 212, 22);
-    nextPresetBtn.setBounds (314, 73, 22,  22);
-    presetMenuBtn.setBounds (340, 73, 44,  22);
+    presetLbl.setBounds     (26,  73, 46,  22);
+    prevPresetBtn.setBounds (74,  73, 22,  22);
+    presetBox.setBounds     (98,  73, 216, 22);
+    nextPresetBtn.setBounds (316, 73, 22,  22);
+    presetMenuBtn.setBounds (342, 73, 44,  22);
 
-    abABtn.setBounds        (394, 73, 23,  22);
-    abBBtn.setBounds        (419, 73, 23,  22);
-    abCopyBtn.setBounds     (444, 73, 32,  22);
-    undoBtn.setBounds       (482, 73, 23,  22);
-    redoBtn.setBounds       (507, 73, 23,  22);
+    abABtn.setBounds        (402, 73, 24,  22);
+    abBBtn.setBounds        (428, 73, 24,  22);
+    abCopyBtn.setBounds     (454, 73, 36,  22);
 
-    snapCenterBtn.setBounds (546, 73, 104, 22);
-    link34Btn.setBounds     (656, 73, 82,  22);
-    centerSelBtn.setBounds  (744, 73, 92,  22);
-    rackStageBtn.setBounds  (546, 73, 196, 22);
+    snapCenterBtn.setBounds (518, 73, 104, 22);
+    link34Btn.setBounds     (628, 73, 82,  22);
+    centerSelBtn.setBounds  (716, 73, 92,  22);
+    rackStageBtn.setBounds  (518, 73, 196, 22);
 
     hqModeBtn.setBounds     (872,  73, 132, 22);
     tipsBtn.setBounds       (1012, 73, 66,  22);
