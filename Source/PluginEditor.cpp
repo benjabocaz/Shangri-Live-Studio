@@ -345,15 +345,9 @@ SharedLiveAssets::SharedLiveAssets()
         else if (resName.containsIgnoreCase ("room_venue"))
             venueResIdx[0] = i;
         else if (resName.containsIgnoreCase ("chassis_metal"))
-        {
-            if (auto img = loadBinaryResourceImage (i); img.isValid())
-                chassisImage = fitImageToMax (img, 1600, 1000);
-        }
-        else if (resName.containsIgnoreCase ("chassis") && ! chassisImage.isValid())
-        {
-            if (auto img = loadBinaryResourceImage (i); img.isValid())
-                chassisImage = fitImageToMax (img, 1600, 1000);
-        }
+            chassisResIdx = i;
+        else if (resName.containsIgnoreCase ("chassis") && chassisResIdx < 0)
+            chassisResIdx = i;
         else if (resName.containsIgnoreCase ("pa_linearray") || resName.containsIgnoreCase ("linearray"))
             paLineArrayResIdx = i;
         else if (resName.containsIgnoreCase ("frfr_guitar"))
@@ -391,6 +385,14 @@ SharedLiveAssets::SharedLiveAssets()
         }
     }
 #endif
+}
+
+juce::Image SharedLiveAssets::loadChassisTemp() const
+{
+    if (chassisResIdx >= 0)
+        if (auto img = loadBinaryResourceImage (chassisResIdx); img.isValid())
+            return fitImageToMax (img, 1600, 1000);
+    return {};
 }
 
 juce::Image SharedLiveAssets::loadVenueRawTemp (int roomIdx) const
@@ -695,14 +697,20 @@ const juce::Image& SharedLiveAssets::getOrCreateVuFaceplate (int width, int heig
     return target;
 }
 
-const juce::Image& SharedLiveAssets::getOrCreateEditorBg (int width, int height, bool stageExpanded)
+const juce::Image& SharedLiveAssets::getOrCreateEditorBg (int width, int height, LiveViewMode viewMode)
 {
     const int w = std::max (1, width);
     const int h = std::max (1, height);
 
-    juce::Image& target = stageExpanded ? bgExpanded : bgNormal;
-    int& cachedW = stageExpanded ? bgExpW : bgNormW;
-    int& cachedH = stageExpanded ? bgExpH : bgNormH;
+    juce::Image& target = (viewMode == LiveViewMode::Rack)  ? bgRack
+                        : (viewMode == LiveViewMode::Stage) ? bgExpanded
+                                                            : bgNormal;
+    int& cachedW = (viewMode == LiveViewMode::Rack)  ? bgRackW
+                 : (viewMode == LiveViewMode::Stage) ? bgExpW
+                                                     : bgNormW;
+    int& cachedH = (viewMode == LiveViewMode::Rack)  ? bgRackH
+                 : (viewMode == LiveViewMode::Stage) ? bgExpH
+                                                     : bgNormH;
 
     if (target.isValid() && cachedW == w && cachedH == h)
         return target;
@@ -715,9 +723,9 @@ const juce::Image& SharedLiveAssets::getOrCreateEditorBg (int width, int height,
 
     juce::Rectangle<int> bounds (0, 0, w, h);
 
-    if (chassisImage.isValid())
+    if (auto chassisImg = loadChassisTemp(); chassisImg.isValid())
     {
-        g.drawImage (chassisImage, bounds.toFloat(), juce::RectanglePlacement::fillDestination);
+        g.drawImage (chassisImg, bounds.toFloat(), juce::RectanglePlacement::fillDestination);
         g.setColour (juce::Colour (0xff0c1016).withAlpha (0.24f));
         g.fillRect (bounds);
         bounds.removeFromLeft (18);
@@ -790,9 +798,18 @@ const juce::Image& SharedLiveAssets::getOrCreateEditorBg (int width, int height,
         }
     };
 
-    if (stageExpanded)
+    if (viewMode == LiveViewMode::Rack)
     {
-        drawPanel ({ 24, 108, 1212, 668 }, "LIVE VENUE 3D STAGE  (EXPANDED VIEW)");
+        // Modo Rack Touring Metal (1260x470): 5 modulos amplios con EQ hardware al centro!
+        drawPanel ({ 24,   108, 178, 350 }, "PREAMP & LIVE FX");
+        drawPanel ({ 210,  108, 496, 350 }, "FOH CONSOLE EQ (MAIN)");
+        drawPanel ({ 714,  108, 192, 350 }, "DYNAMICS");
+        drawPanel ({ 914,  108, 190, 350 }, "CHAMBERS & 360");
+        drawPanel ({ 1112, 108, 124, 350 }, "MASTER");
+    }
+    else if (viewMode == LiveViewMode::Stage)
+    {
+        drawPanel ({ 24, 108, 1212, 668 }, "LIVE VENUE 3D STAGE");
     }
     else
     {
@@ -1162,7 +1179,8 @@ void LiveAnalogHpfKnob::paint (juce::Graphics& g)
     auto readoutArea = b.removeFromBottom (18.0f);
     const float cx = b.getCentreX();
     const float cy = b.getCentreY() + 2.0f;
-    const float outerR = 32.0f;
+    const bool compact = (getWidth() < 126);
+    const float outerR = compact ? 28.5f : 32.0f;
 
     struct Mark { float hz; const char* lbl; };
     static constexpr std::array<Mark, 5> marks {{
@@ -1183,8 +1201,8 @@ void LiveAnalogHpfKnob::paint (juce::Graphics& g)
         g.setColour (active ? juce::Colour (0xff64c2f5) : juce::Colour (0xff5c6d82));
         g.fillEllipse (cx + sn * (outerR + 6.5f) - 1.5f, cy + cs * (outerR + 6.5f) - 1.5f, 3.0f, 3.0f);
 
-        const float lx = cx + sn * (outerR + 18.5f);
-        const float ly = cy + cs * (outerR + 16.5f);
+        const float lx = std::clamp (cx + sn * (outerR + (compact ? 16.0f : 18.5f)), 13.0f, static_cast<float> (getWidth()) - 13.0f);
+        const float ly = cy + cs * (outerR + (compact ? 15.0f : 16.5f));
         g.setColour (active ? juce::Colour (0xfff0f7ff) : juce::Colour (0xff9eb0c4));
         g.drawText (m.lbl, juce::Rectangle<float> (lx - 15.0f, ly - 6.0f, 30.0f, 12.0f), juce::Justification::centred);
     }
@@ -1198,7 +1216,7 @@ void LiveAnalogHpfKnob::paint (juce::Graphics& g)
     g.setColour (isHovered ? juce::Colour (0xff7fd4ff) : juce::Colour (0xff58677a));
     g.drawEllipse (cx - outerR, cy - outerR, outerR * 2.0f, outerR * 2.0f, isHovered ? 1.4f : 1.0f);
 
-    const int capDiam = 50;
+    const int capDiam = compact ? 44 : 50;
     const auto& capImg = assets->getOrCreateKnobCapCache (capDiam, LiveKnobStyle::EqInnerSteel);
     const float drawSz = static_cast<float> (capDiam) + 12.0f;
     g.drawImage (capImg, juce::Rectangle<float> (cx - drawSz * 0.5f, cy - drawSz * 0.5f, drawSz, drawSz),
@@ -1328,8 +1346,8 @@ juce::Point<float> LiveDualConcentricEqKnob::getDialCentre() const noexcept
     return { b.getCentreX(), b.getCentreY() + 2.0f };
 }
 
-float LiveDualConcentricEqKnob::getOuterRadius() const noexcept { return 34.0f; }
-float LiveDualConcentricEqKnob::getInnerRadius() const noexcept { return 21.5f; }
+float LiveDualConcentricEqKnob::getOuterRadius() const noexcept { return getWidth() < 126 ? 30.0f : 34.0f; }
+float LiveDualConcentricEqKnob::getInnerRadius() const noexcept { return getWidth() < 126 ? 19.0f : 21.5f; }
 
 float LiveDualConcentricEqKnob::freqIndexToAngle (int idx) const noexcept
 {
@@ -1378,10 +1396,11 @@ void LiveDualConcentricEqKnob::paint (juce::Graphics& g)
         const float dotR = isSel ? 2.1f : 1.4f;
         g.fillEllipse (c.x + sn * (outerR + 6.0f) - dotR, c.y + cs * (outerR + 6.0f) - dotR, dotR * 2.0f, dotR * 2.0f);
 
-        const float lx = c.x + sn * (outerR + 18.0f);
-        const float ly = c.y + cs * (outerR + 15.5f);
+        const bool compact = (getWidth() < 126);
+        const float lx = std::clamp (c.x + sn * (outerR + (compact ? 15.5f : 18.0f)), 14.0f, static_cast<float> (getWidth()) - 14.0f);
+        const float ly = c.y + cs * (outerR + (compact ? 14.2f : 15.5f));
         g.setColour (isSel ? juce::Colour (0xfff2f8ff) : juce::Colour (0xff9eb0c4));
-        g.drawText (freqLabels[i], juce::Rectangle<float> (lx - 18.0f, ly - 6.0f, 36.0f, 12.0f), juce::Justification::centred);
+        g.drawText (freqLabels[i], juce::Rectangle<float> (lx - 16.0f, ly - 6.0f, 32.0f, 12.0f), juce::Justification::centred);
     }
 
     g.setColour (juce::Colours::black.withAlpha (0.55f));
@@ -1889,7 +1908,8 @@ void MotionAnimatorPad::rebuildRadarStaticCache (int w, int h, bool skipOrbits)
     const int ch = std::max (1, h);
     constexpr int retinaScale = 2;
 
-    radarStaticCache = juce::Image (juce::Image::RGB, cw * retinaScale, ch * retinaScale, true);
+    if (! radarStaticCache.isValid() || radarCacheW != cw || radarCacheH != ch)
+        radarStaticCache = juce::Image (juce::Image::RGB, cw * retinaScale, ch * retinaScale, false);
     juce::Graphics g (radarStaticCache);
     g.addTransform (juce::AffineTransform::scale (static_cast<float> (retinaScale)));
 
@@ -2620,7 +2640,7 @@ Live4MicStagePad::VisualSnapshot Live4MicStagePad::captureSnapshot() const
 
 void Live4MicStagePad::timerCallback()
 {
-    if (! isShowing())
+    if (! isShowing() || isDragging)
         return;
 
     const auto cur = captureSnapshot();
@@ -2672,6 +2692,8 @@ void Live4MicStagePad::centerStand (int idx)
         pX->setValueNotifyingHost (0.5f);
         pX->endChangeGesture();
     }
+    stageStaticDirty = true;
+    repaint();
 }
 
 juce::Point<float> Live4MicStagePad::coordsToStagePos (float mx, float my, int roomIdx, juce::Rectangle<float> area) const noexcept
@@ -2712,10 +2734,32 @@ juce::Rectangle<float> Live4MicStagePad::getStandTagRect (int idx, juce::Rectang
     const auto base = getStandBasePos (idx, area);
     const float sc  = getStandScale (idx);
     const float vh  = getStandVisualHeight (idx, sc);
-    const float tagW = (idx == 0) ? 130.0f : 108.0f;
+    const float tagW = (idx == 0) ? 128.0f : 108.0f;
+    const float tagH = 15.0f;
     const float tagX = std::clamp (base.x - tagW * 0.5f, area.getX() + 4.0f, area.getRight() - tagW - 4.0f);
-    const float tagY = std::max (area.getY() + 26.0f, base.y - vh - 12.0f);
-    return { tagX, tagY, tagW, 15.0f };
+    const float aboveY = std::max (area.getY() + 26.0f, base.y - vh - 12.0f);
+
+    if (idx <= 1)
+    {
+        const float haloRy = 8.0f * sc;
+        const float belowY = base.y + haloRy + 3.5f;
+        const juce::Rectangle<float> cand (tagX, belowY, tagW, tagH);
+
+        const juce::Rectangle<float> srcHudGuard (area.getX() + 4.0f, area.getBottom() - 32.0f, 170.0f, 28.0f);
+        const juce::Rectangle<float> selHudGuard (area.getRight() - 200.0f, area.getBottom() - 46.0f, 196.0f, 42.0f);
+        const bool collidesBottom = (cand.getBottom() > area.getBottom() - 6.0f)
+                                 || cand.intersects (srcHudGuard)
+                                 || cand.intersects (selHudGuard);
+
+        if (collidesBottom)
+        {
+            const float floorAboveBaseY = std::clamp (base.y - haloRy - tagH - 3.5f, area.getY() + area.getHeight() * 0.64f, area.getBottom() - tagH - 6.0f);
+            return { tagX, floorAboveBaseY, tagW, tagH };
+        }
+        return cand;
+    }
+
+    return { tagX, aboveY, tagW, tagH };
 }
 
 int Live4MicStagePad::findTargetStand (juce::Point<float> pt, juce::Rectangle<float> area, float& outMinDist, bool preferSelected) const
@@ -2939,7 +2983,8 @@ void Live4MicStagePad::drawTipsOverlay (juce::Graphics& g, juce::Rectangle<float
 
 void Live4MicStagePad::drawSingleStand (juce::Graphics& g, int idx, juce::Rectangle<float> area,
                                         int roomIdx, bool roomIsOn, bool mainStereo, float pairW,
-                                        float stageAlpha, bool isAnim) const
+                                        float stageAlpha, bool isAnim,
+                                        std::array<juce::Rectangle<float>, 4>* placedTags, int* placedCount) const
 {
     static const std::array<juce::String, 4> baseNames { "STAGE CLOSE", "FOH PAIR", "SHOTGUN L", "SHOTGUN R" };
     static const std::array<juce::Colour, 4> cols {
@@ -3007,7 +3052,32 @@ void Live4MicStagePad::drawSingleStand (juce::Graphics& g, int idx, juce::Rectan
     tag += " " + juce::String (distM, 1) + "m";
 
     const float tagVis = isAnim ? (stageAlpha * 0.64f) : stageAlpha;
-    const auto tagRect = getStandTagRect (idx, area);
+    auto tagRect = getStandTagRect (idx, area);
+    if (placedTags != nullptr && placedCount != nullptr)
+    {
+        const float nudgeStep = (idx <= 1) ? 16.5f : -16.5f;
+        for (int attempt = 0; attempt < 3; ++attempt)
+        {
+            bool hit = false;
+            for (int p = 0; p < *placedCount; ++p)
+            {
+                if (tagRect.expanded (2.0f, 1.0f).intersects ((*placedTags)[static_cast<size_t> (p)]))
+                {
+                    hit = true;
+                    break;
+                }
+            }
+            if (! hit) break;
+            const float nextY = tagRect.getY() + nudgeStep;
+            if (nextY >= area.getY() + 25.0f && nextY + tagRect.getHeight() <= area.getBottom() - 6.0f)
+                tagRect.setY (nextY);
+            else
+                tagRect.setY (std::clamp (tagRect.getY() - nudgeStep, area.getY() + 25.0f, area.getBottom() - tagRect.getHeight() - 6.0f));
+        }
+        if (*placedCount < 4)
+            (*placedTags)[static_cast<size_t> ((*placedCount)++)] = tagRect;
+    }
+
     g.setColour (juce::Colour (0xff0e1218).withAlpha (0.90f * tagVis));
     g.fillRoundedRectangle (tagRect, 3.0f);
     g.setColour (col.withAlpha ((active ? 1.0f : 0.90f) * tagVis));
@@ -3078,16 +3148,10 @@ juce::Rectangle<int> Live4MicStagePad::computeAnimatedDirtyRect() const
     return hasAny ? u.expanded (6.0f).getSmallestIntegerContainer().getIntersection (getLocalBounds()) : juce::Rectangle<int>();
 }
 
-void Live4MicStagePad::rebuildStageStaticCache (int w, int h)
+void Live4MicStagePad::renderStageStaticScene (juce::Graphics& g, int cw, int ch)
 {
-    const int cw = std::max (1, w);
-    const int ch = std::max (1, h);
-    constexpr int retinaScale = 2;
-
-    stageStaticCache = juce::Image (juce::Image::RGB, cw * retinaScale, ch * retinaScale, true);
-    juce::Graphics g (stageStaticCache);
-    g.addTransform (juce::AffineTransform::scale (static_cast<float> (retinaScale)));
-    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+    g.setImageResamplingQuality (juce::Graphics::mediumResamplingQuality);
+    placedStaticTagCount = 0;
 
     g.fillAll (juce::Colour (0xff12161e));
 
@@ -3309,7 +3373,8 @@ void Live4MicStagePad::rebuildStageStaticCache (int w, int h)
         if (gain <= 0.005f || (anySolo && (((effectiveMask >> idx) & 0x01u) == 0)) || (modeIdx == 0 && idx == 0))
             continue;
 
-        drawSingleStand (g, idx, area, roomIdx, roomIsOn, mainStereo, pairW, stageAlpha, false);
+        drawSingleStand (g, idx, area, roomIdx, roomIsOn, mainStereo, pairW, stageAlpha, false,
+                         &placedStaticTags, &placedStaticTagCount);
     }
 
     // Etiqueta SOURCE en la esquina inferior izquierda
@@ -3352,6 +3417,21 @@ void Live4MicStagePad::rebuildStageStaticCache (int w, int h)
         g.drawText (phaseOk ? "[OK] PHASE LOCKED" : "[!] FREE DELAY", topBar, juce::Justification::centredRight);
     }
 
+}
+
+void Live4MicStagePad::rebuildStageStaticCache (int w, int h)
+{
+    const int cw = std::max (1, w);
+    const int ch = std::max (1, h);
+    constexpr int retinaScale = 2;
+
+    if (! stageStaticCache.isValid() || stageStaticW != cw || stageStaticH != ch)
+        stageStaticCache = juce::Image (juce::Image::RGB, cw * retinaScale, ch * retinaScale, false);
+
+    juce::Graphics g (stageStaticCache);
+    g.addTransform (juce::AffineTransform::scale (static_cast<float> (retinaScale)));
+    renderStageStaticScene (g, cw, ch);
+
     stageStaticW = cw;
     stageStaticH = ch;
     stageStaticDirty = false;
@@ -3364,11 +3444,17 @@ void Live4MicStagePad::paint (juce::Graphics& g)
     const int h = getHeight();
     if (w <= 0 || h <= 0) return;
 
-    if (stageStaticDirty || ! stageStaticCache.isValid() || stageStaticW != w || stageStaticH != h)
-        rebuildStageStaticCache (w, h);
-
-    // 1. Blit instantaneo de la capa estatica pre-horneada (CoreGraphics recorta automaticamente al dirtyRect!)
-    g.drawImage (stageStaticCache, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
+    // 1. Durante arrastre: dibujo GPU directo a 60 Hz sin reconstruir cache 2x!
+    if (isDragging)
+    {
+        renderStageStaticScene (g, w, h);
+    }
+    else
+    {
+        if (stageStaticDirty || ! stageStaticCache.isValid() || stageStaticW != w || stageStaticH != h)
+            rebuildStageStaticCache (w, h);
+        g.drawImage (stageStaticCache, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
+    }
 
     auto area = getLocalBounds().toFloat().reduced (2.0f);
     const bool roomIsOn   = loadP (pRoomOn) >= 0.5f;
@@ -3411,6 +3497,9 @@ void Live4MicStagePad::paint (juce::Graphics& g)
         if (modeIdx == 0) effectiveMask &= static_cast<std::uint8_t> (~0x01u);
         const bool anySolo = (effectiveMask != 0);
 
+        auto animPlacedTags = placedStaticTags;
+        int  animPlacedCount = placedStaticTagCount;
+
         for (int idx : order)
         {
             const auto uIdx = static_cast<size_t> (idx);
@@ -3420,7 +3509,8 @@ void Live4MicStagePad::paint (juce::Graphics& g)
             if (gain <= 0.005f || (anySolo && (((effectiveMask >> idx) & 0x01u) == 0)) || (modeIdx == 0 && idx == 0))
                 continue;
 
-            drawSingleStand (g, idx, area, roomIdx, roomIsOn, mainStereo, pairW, stageAlpha, true);
+            drawSingleStand (g, idx, area, roomIdx, roomIsOn, mainStereo, pairW, stageAlpha, true,
+                             &animPlacedTags, &animPlacedCount);
         }
     }
 
@@ -3557,6 +3647,10 @@ void Live4MicStagePad::mouseUp (const juce::MouseEvent& e)
     isDragging = false;
     dragAxisLock = 0;
     endDragGesture();
+    lastSnapshot = captureSnapshot();
+    snapshotInitialized = true;
+    stageStaticDirty = true;
+    repaint();
     mouseMove (e);
 }
 
@@ -3586,6 +3680,12 @@ void Live4MicStagePad::updateStandFromBasePoint (int idx, juce::Point<float> tar
         if (auto* ppX = apvts.getParameter (partnerPfx + "X")) ppX->setValueNotifyingHost (1.0f - normX);
         if (auto* ppY = apvts.getParameter (partnerPfx + "Y")) ppY->setValueNotifyingHost (normY);
     }
+
+    lastSnapshot = captureSnapshot();
+    snapshotInitialized = true;
+    if (! isDragging)
+        stageStaticDirty = true;
+    repaint();
 }
 
 //==============================================================================
@@ -3603,14 +3703,17 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     setLookAndFeel (&metalLAF);
     canvasRoot.onPaint = [this] (juce::Graphics& g)
     {
-        const auto& bgImg = assets->getOrCreateEditorBg (1260, 790, stageExpanded);
-        g.drawImage (bgImg, juce::Rectangle<float> (0.0f, 0.0f, 1260.0f, 790.0f), juce::RectanglePlacement::stretchToFit);
+        const int logH = (viewMode == LiveViewMode::Rack) ? 470 : 790;
+        const auto& bgImg = assets->getOrCreateEditorBg (1260, logH, viewMode);
+        g.drawImage (bgImg, juce::Rectangle<float> (0.0f, 0.0f, 1260.0f, static_cast<float> (logH)), juce::RectanglePlacement::stretchToFit);
     };
     canvasRoot.setBounds (0, 0, 1260, 790);
     addAndMakeVisible (canvasRoot);
 
     pMode       = audioProcessor.apvts.getRawParameterValue ("mode");
     pSource     = audioProcessor.apvts.getRawParameterValue ("source");
+    pRoom       = audioProcessor.apvts.getRawParameterValue ("room");
+    pRoomOn     = audioProcessor.apvts.getRawParameterValue ("roomOn");
     pEqSlotOn[0]   = audioProcessor.apvts.getRawParameterValue ("eqOn");
     pEqSlotType[0] = audioProcessor.apvts.getRawParameterValue ("eqType");
     for (int m = 2; m <= 4; ++m)
@@ -3722,15 +3825,31 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     tipsBtn.onClick = [this] { roomPad.setShowTipsOverlay (tipsBtn.getToggleState()); };
     canvasRoot.addAndMakeVisible (tipsBtn);
 
-    expandStageBtn.setClickingTogglesState (true);
-    expandStageBtn.onClick = [this]
+    for (auto* vb : { &viewRackBtn, &viewStudioBtn, &viewStageBtn })
     {
-        stageExpanded = expandStageBtn.getToggleState();
-        expandStageBtn.setButtonText (stageExpanded ? "SHOW RACKS" : "EXPAND STAGE");
-        layoutControls();
-        canvasRoot.repaint();
+        vb->getProperties().set ("consoleKeycap", true);
+        vb->setColour (juce::TextButton::textColourOffId, juce::Colour (0xff9eb4cc));
+        vb->setColour (juce::TextButton::textColourOnId,  juce::Colour (0xffe8fff8));
+    }
+    viewRackBtn.onClick   = [this] { setViewMode (LiveViewMode::Rack); };
+    viewStudioBtn.onClick = [this] { setViewMode (LiveViewMode::Studio); };
+    viewStageBtn.onClick  = [this] { setViewMode (LiveViewMode::Stage); };
+    canvasRoot.addAndMakeVisible (viewRackBtn);
+    canvasRoot.addAndMakeVisible (viewStudioBtn);
+    canvasRoot.addAndMakeVisible (viewStageBtn);
+
+    rackStageBtn.getProperties().set ("mintAccent", true);
+    rackStageBtn.onClick = [this]
+    {
+        if (auto* p = audioProcessor.apvts.getParameter ("roomOn"))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (rackStageBtn.getToggleState() ? 1.0f : 0.0f);
+            p->endChangeGesture();
+        }
+        updateRackStageStatusUI();
     };
-    canvasRoot.addAndMakeVisible (expandStageBtn);
+    canvasRoot.addAndMakeVisible (rackStageBtn);
 
     // Solo Multiple + Solo al unisono cuando LINK 3+4 esta activo
     auto setupSolo = [this] (juce::TextButton& b, int idx)
@@ -3751,7 +3870,7 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
             }
             audioProcessor.setSoloMask (mask);
             updateSoloButtonsUI();
-            roomPad.repaint();
+            roomPad.invalidateStage();
         };
         canvasRoot.addAndMakeVisible (b);
     };
@@ -4090,7 +4209,7 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
                 }
             }
         }
-        roomPad.repaint();
+        roomPad.invalidateStage();
     };
 
     liveFxTimeAtt = std::make_unique<SliderAtt> (v, "liveFxTime", liveFxTimeSlider);
@@ -4132,11 +4251,14 @@ ShangriLiveStudioEditor::ShangriLiveStudioEditor (ShangriLiveStudioProcessor& p)
     updateChamberDecayFormatting (pChamberType != nullptr ? static_cast<int> (pChamberType->load (std::memory_order_relaxed)) : 1);
     updateAbButtonsUI();
     updateUndoRedoButtonsUI();
+    updateViewModeButtonsUI();
+    updateRackStageStatusUI();
     lastStateRevision = audioProcessor.getStateRevision();
     layoutControls();
 
     const float savedScale = std::clamp (static_cast<float> (audioProcessor.apvts.state.getProperty ("uiScale", 1.0)), 0.75f, 1.35f);
     lastSavedUiScale = savedScale;
+    pendingUiScale   = savedScale;
     setResizable (true, true);
     setResizeLimits (945, 593, 1701, 1066);
     if (auto* c = getConstrainer())
@@ -4200,6 +4322,16 @@ void ShangriLiveStudioEditor::timerCallback()
     if (! isShowing())
         return;
 
+    if (uiScaleDirty && ! juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown())
+    {
+        uiScaleDirty = false;
+        if (std::abs (pendingUiScale - lastSavedUiScale) > 0.005f)
+        {
+            lastSavedUiScale = pendingUiScale;
+            audioProcessor.apvts.state.setProperty ("uiScale", static_cast<double> (pendingUiScale), nullptr);
+        }
+    }
+
     syncUiPrefsFromState();
 
     if (sourceBox.isPopupActive())
@@ -4234,6 +4366,11 @@ void ShangriLiveStudioEditor::timerCallback()
     const int srcNow = pSource != nullptr ? static_cast<int> (pSource->load (std::memory_order_relaxed)) : 0;
     if (srcNow != lastSourceForMonIdx)
         updateMonitorBoxForSource (srcNow);
+
+    const bool rmOnNow  = (pRoomOn == nullptr) || (pRoomOn->load (std::memory_order_relaxed) >= 0.5f);
+    const int  rmIdxNow = pRoom != nullptr ? static_cast<int> (pRoom->load (std::memory_order_relaxed)) : 0;
+    if (rmOnNow != lastRoomOnUi || rmIdxNow != lastRoomIdxUi)
+        updateRackStageStatusUI();
 
     const bool syncNow = (pMotionSync == nullptr) || (pMotionSync->load (std::memory_order_relaxed) >= 0.5f);
     if (syncNow != lastMotionSyncState)
@@ -4503,6 +4640,25 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
         setParam ("mic4X", x4); setParam ("mic4Y", y4); setParam ("mic4Gain", g4);
     };
 
+    auto setMicEq = [&] (int micNum, int typeIdx, float hpfHz,
+                         int lowF, float lowDb, int midF, float midDb, int highF, float highDb)
+    {
+        const juce::String pfx = "eqMic" + juce::String (micNum);
+        setParam (pfx + "On", 1.0f);
+        setParam (pfx + "Type", static_cast<float> (typeIdx));
+        setParam (pfx + "Hpf", hpfHz);
+        setParam (pfx + "LowFreq",  static_cast<float> (lowF));  setParam (pfx + "Low",  lowDb);
+        setParam (pfx + "MidFreq",  static_cast<float> (midF));  setParam (pfx + "Mid",  midDb);
+        setParam (pfx + "HighFreq", static_cast<float> (highF)); setParam (pfx + "High", highDb);
+    };
+
+    auto setShotEq = [&] (int typeIdx, float hpfHz,
+                          int lowF, float lowDb, int midF, float midDb, int highF, float highDb)
+    {
+        setMicEq (3, typeIdx, hpfHz, lowF, lowDb, midF, midDb, highF, highDb);
+        setMicEq (4, typeIdx, hpfHz, lowF, lowDb, midF, midDb, highF, highDb);
+    };
+
     audioProcessor.setSoloMask (0);
     updateSoloButtonsUI();
 
@@ -4579,9 +4735,20 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
     switch (idx)
     {
         // =====================================================================
+        // 01. DEFAULT — BLANK CANVAS (Stage ON: 1:CLOSE + Shotguns sutiles, EQ & Comp ON en 0 dB)
+        // =====================================================================
+        case 0: // 01. Default - Blank Canvas
+            setParam ("source", 0.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f);
+            setMics (0.0f, 0.16f, 1.00f, -0.28f, 0.52f, 0.00f, -0.58f, 0.80f, 0.18f, 0.58f, 0.80f, 0.18f);
+            setParam ("liveFxOn", 0.0f); setParam ("chamberOn", 0.0f); setParam ("motionOn", 0.0f);
+            setParam ("eqOn", 1.0f); setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.0f);
+            setParam ("compOn", 1.0f); setParam ("compType", 0.0f); setParam ("compThresh", 0.0f); setParam ("compMix", 1.0f);
+            break;
+
+        // =====================================================================
         // A. VOCALS FOH & CONCERT FX (01..08)
         // =====================================================================
-        case 0: // 01. Vocal - Stadium Rock Lead (Slap + Throw)
+        case 1: // 01. Vocal - Stadium Rock Lead (Slap + Throw)
             setParam ("source", 0.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAttack", 0.22f); setParam ("roomAirTail", 0.36f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 2.0f); setParam ("liveFxTone", 1.0f); setParam ("liveFxTime", 95.0f); setParam ("liveFxMix", 0.32f);
@@ -4589,9 +4756,11 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.18f);
             setParam ("eqHpf", 95.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.4f);
             setParam ("compType", 0.0f); setParam ("compThresh", -18.0f); setParam ("compMix", 0.85f); setParam ("compScFilter", 1.0f);
+            setMicEq (2, 3, 220.0f, 2, 0.0f, 0, -2.0f, 2, 1.0f);
+            setShotEq (1, 250.0f, 2, 0.0f, 2, -1.6f, 3, 1.8f);
             break;
 
-        case 1: // 02. Vocal - Club Intimate Lead (Tape Slap)
+        case 2: // 02. Vocal - Club Intimate Lead (Tape Slap)
             setParam ("source", 0.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAirTail", 0.32f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 0.0f); setParam ("liveFxTone", 0.0f); setParam ("liveFxTime", 82.0f); setParam ("liveFxMix", 0.24f);
@@ -4601,7 +4770,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 1.0f); setParam ("compThresh", -17.0f); setParam ("compMix", 0.90f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 2: // 03. Vocal - Concert Hall Epic Arena
+        case 3: // 03. Vocal - Concert Hall Epic Arena
             setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAttack", 0.30f); setParam ("roomAirTail", 0.40f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 1.0f); setParam ("liveFxTone", 0.0f); setParam ("liveFxTime", 108.0f); setParam ("liveFxMix", 0.30f);
@@ -4610,9 +4779,11 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.14f);
             setParam ("eqHpf", 85.0f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 4.0f); setParam ("eqHigh", 1.5f);
             setParam ("compType", 1.0f); setParam ("compThresh", -18.0f); setParam ("compMix", 0.90f); setParam ("compScFilter", 1.0f);
+            setMicEq (2, 3, 210.0f, 2, 0.0f, 0, -1.8f, 2, 1.2f);
+            setShotEq (1, 240.0f, 2, 0.0f, 2, -1.5f, 4, 2.0f);
             break;
 
-        case 3: // 04. Vocal - Arena Ballad (Long Throw + Bloom)
+        case 4: // 04. Vocal - Arena Ballad (Long Throw + Bloom)
             setParam ("source", 0.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAttack", 0.58f); setParam ("pairSpread", 1.30f); setParam ("roomAirTail", 0.62f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 1.0f); setParam ("liveFxTone", 2.0f); setParam ("liveFxTime", 132.0f); setParam ("liveFxMix", 0.34f);
@@ -4621,9 +4792,10 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.12f);
             setParam ("eqHpf", 90.0f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -2.0f); setParam ("eqHighFreq", 4.0f); setParam ("eqHigh", 2.0f);
             setParam ("compType", 1.0f); setParam ("compThresh", -17.5f); setParam ("compScFilter", 1.0f);
+            setShotEq (1, 260.0f, 2, 0.0f, 2, -1.8f, 4, 2.4f);
             break;
 
-        case 4: // 05. Vocal - Close Mic NY Crush (Upfront FOH)
+        case 5: // 05. Vocal - Close Mic NY Crush (Upfront FOH)
             setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAttack", 0.42f); setParam ("roomAirTail", 0.44f);
             setMics (0.0f, 0.12f, 1.02f, 0.0f, 0.52f, 0.30f, -0.70f, 0.80f, 0.22f, 0.70f, 0.80f, 0.22f);
@@ -4633,7 +4805,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 3.0f); setParam ("parCompAmt", 0.36f);
             break;
 
-        case 5: // 06. Vocal - Backing Choir 360 Hall Spread
+        case 6: // 06. Vocal - Backing Choir 360 Hall Spread
             showMotionTab = true;
             setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAttack", 0.34f); setParam ("pairSpread", 1.38f); setParam ("roomAirTail", 0.56f);
@@ -4644,9 +4816,11 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("chamberOn", 1.0f); setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.24f); setParam ("chamberWidth", 1.32f);
             setParam ("eqType", 3.0f); setParam ("eqHpf", 150.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.4f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 2.0f);
             setParam ("compType", 1.0f); setParam ("compThresh", -19.0f); setParam ("compScFilter", 1.0f);
+            setMicEq (2, 3, 230.0f, 2, 0.0f, 2, -2.0f, 3, 1.8f);
+            setShotEq (1, 260.0f, 2, 0.0f, 2, -1.6f, 4, 2.2f);
             break;
 
-        case 6: // 07. Vocal - Tight Club Haas Doubler (L/R)
+        case 7: // 07. Vocal - Tight Club Haas Doubler (L/R)
             setParam ("chainOrder", 1.0f); setParam ("source", 0.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f);
             setParam ("phaseAlign", 0.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.34f);
             setMics (0.0f, 0.10f, 1.00f, 0.0f, 0.45f, 0.0f, -0.76f, 0.34f, 0.44f, 0.76f, 0.48f, 0.44f);
@@ -4655,7 +4829,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 1.0f); setParam ("compThresh", -18.0f); setParam ("compMix", 0.70f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 7: // 08. Vocal - Pure Parallel Slap & Throw (No Stage)
+        case 8: // 08. Vocal - Pure Parallel Slap & Throw (No Stage)
             setParam ("roomOn", 0.0f); setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 2.0f); setParam ("liveFxTone", 1.0f); setParam ("liveFxTime", 96.0f); setParam ("liveFxMix", 0.38f);
             setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.14f);
             setParam ("eqHpf", 85.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.6f);
@@ -4665,7 +4839,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
         // =====================================================================
         // B. SYNTHS, PADS, KEYS & 360° MOTION EXPERIMENTS (09..18)
         // =====================================================================
-        case 8: // 09. 360 Microshift - F-B Linear Push-Pull (MIR:XY, constant-speed +-8 cents Doppler!)
+        case 9: // 09. 360 Microshift - F-B Linear Push-Pull (MIR:XY, constant-speed +-8 cents Doppler!)
             showMotionTab = true;
             setParam ("source", 7.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 0.0f);
             setParam ("phaseAlign", 0.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.38f);
@@ -4676,7 +4850,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 0.0f); setParam ("eqHpf", 85.0f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.2f);
             break;
 
-        case 9: // 10. 360 Breath - F-B Smooth Groove (Start 0 deg: tight on Beat 1 -> blooms back on offbeat!)
+        case 10: // 10. 360 Breath - F-B Smooth Groove (Start 0 deg: tight on Beat 1 -> blooms back on offbeat!)
             showMotionTab = true;
             setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("phaseAlign", 1.0f); setParam ("pairSpread", 1.24f); setParam ("roomAirTail", 0.48f);
@@ -4686,7 +4860,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("motionMirror", 1.0f); setParam ("motionRate", 4.0f); setParam ("motionDepthX", 0.0f); setParam ("motionDepthY", 0.90f); setParam ("motionStart", 0.0f);
             break;
 
-        case 10: // 11. 360 Pan - L-R Beat Ping-Pong (Start 270 deg: hard Left on Beat 1, hard Right on Beat 3!)
+        case 11: // 11. 360 Pan - L-R Beat Ping-Pong (Start 270 deg: hard Left on Beat 1, hard Right on Beat 3!)
             showMotionTab = true;
             setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("phaseAlign", 1.0f);
             setMics (0.0f, 0.24f, 0.96f, 0.0f, 0.56f, 0.38f, -0.72f, 0.80f, 0.24f, 0.72f, 0.80f, 0.24f);
@@ -4695,7 +4869,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("motionMirror", 0.0f); setParam ("motionRate", 4.0f); setParam ("motionDepthX", 0.96f); setParam ("motionDepthY", 0.0f); setParam ("motionStart", 270.0f);
             break;
 
-        case 11: // 12. 360 Cross - Diagonal Stadium X (Shot L + Shot R crossing in a giant X with MIR:X!)
+        case 12: // 12. 360 Cross - Diagonal Stadium X (Shot L + Shot R crossing in a giant X with MIR:X!)
             showMotionTab = true;
             setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("phaseAlign", 1.0f); setParam ("roomAirTail", 0.54f);
@@ -4706,7 +4880,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("chamberOn", 1.0f); setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.16f);
             break;
 
-        case 12: // 13. 360 Swell - Reverse Rush Ramp (85% slow advance from back of Concert Hall forward!)
+        case 13: // 13. 360 Swell - Reverse Rush Ramp (85% slow advance from back of Concert Hall forward!)
             showMotionTab = true;
             setParam ("source", 7.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("phaseAlign", 1.0f); setParam ("roomAirTail", 0.62f);
@@ -4718,7 +4892,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 1.0f); setParam ("eqHighFreq", 4.0f); setParam ("eqHigh", 1.6f);
             break;
 
-        case 13: // 14. 360 Arch - Dry Center / Deep Sides (Stage Arch: intimate in middle, lush reverb at L/R!)
+        case 14: // 14. 360 Arch - Dry Center / Deep Sides (Stage Arch: intimate in middle, lush reverb at L/R!)
             showMotionTab = true;
             setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("phaseAlign", 1.0f); setParam ("pairSpread", 1.26f); setParam ("roomAirTail", 0.58f);
@@ -4729,7 +4903,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 1.0f); setParam ("eqHighFreq", 4.0f); setParam ("eqHigh", 1.4f);
             break;
 
-        case 14: // 15. 360 Pendulum - Wide Sides / Deep Center (Hall Pendulum U-Arc: clears center for vocals!)
+        case 15: // 15. 360 Pendulum - Wide Sides / Deep Center (Hall Pendulum U-Arc: clears center for vocals!)
             showMotionTab = true;
             setParam ("source", 7.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("phaseAlign", 1.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.48f);
@@ -4739,7 +4913,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("motionMirror", 0.0f); setParam ("motionRate", 4.0f); setParam ("motionDepthX", 0.92f); setParam ("motionDepthY", 0.82f);
             break;
 
-        case 15: // 16. 360 Doppler - Stadium 65m Fly-By (Circle 360, FREE DELAY real acoustic pitch sweep!)
+        case 16: // 16. 360 Doppler - Stadium 65m Fly-By (Circle 360, FREE DELAY real acoustic pitch sweep!)
             showMotionTab = true;
             setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 0.0f);
             setParam ("phaseAlign", 0.0f); setParam ("roomAirTail", 0.56f);
@@ -4750,7 +4924,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("chamberOn", 1.0f); setParam ("chamberType", 3.0f); setParam ("chamberMix", 0.16f);
             break;
 
-        case 16: // 17. 360 Quad - 4-Corner Arena Tour (Square perimeter: 4 distinct spatial scenes per bar!)
+        case 17: // 17. 360 Quad - 4-Corner Arena Tour (Square perimeter: 4 distinct spatial scenes per bar!)
             showMotionTab = true;
             setParam ("source", 2.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("phaseAlign", 1.0f); setParam ("roomAirTail", 0.56f);
@@ -4761,7 +4935,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 1.0f); setParam ("consoleDrive", 0.24f);
             break;
 
-        case 17: // 18. 360 Bloom - Mono-to-Wide Cinema (V-Bloom: dry stage focus opening to full rear width!)
+        case 18: // 18. 360 Bloom - Mono-to-Wide Cinema (V-Bloom: dry stage focus opening to full rear width!)
             showMotionTab = true;
             setParam ("source", 7.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("phaseAlign", 1.0f); setParam ("roomAttack", 0.24f); setParam ("roomAirTail", 0.60f);
@@ -4775,7 +4949,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
         // =====================================================================
         // C. DRUMS & PERCUSSION — CLUB, HALL & STADIUM (19..25)
         // =====================================================================
-        case 18: // 19. Drums - Venue Club Punch (24m)
+        case 19: // 19. Drums - Venue Club Punch (24m)
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("pairSpread", 1.12f); setParam ("roomAttack", 0.26f); setParam ("roomAirTail", 0.36f);
             setMics (0.0f, 0.18f, 0.95f, 0.0f, 0.52f, 0.44f, -0.70f, 0.80f, 0.34f, 0.70f, 0.80f, 0.34f);
@@ -4783,9 +4957,11 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.2f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.2f);
             setParam ("compType", 0.0f); setParam ("compThresh", -20.0f); setParam ("compMix", 0.85f); setParam ("compScFilter", 1.0f);
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.40f);
+            setMicEq (2, 2, 110.0f, 1, 1.2f, 0, -2.0f, 1, -1.4f);
+            setShotEq (0, 130.0f, 1, 1.4f, 0, -2.2f, 0, -1.6f);
             break;
 
-        case 19: // 20. Drums - Concert Hall Big Kit (34m)
+        case 20: // 20. Drums - Concert Hall Big Kit (34m)
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("pairSpread", 1.18f); setParam ("roomAttack", 0.32f); setParam ("roomAirTail", 0.48f);
             setMics (0.0f, 0.18f, 0.94f, 0.0f, 0.54f, 0.46f, -0.76f, 0.84f, 0.40f, 0.76f, 0.84f, 0.40f);
@@ -4793,9 +4969,11 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.0f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.4f);
             setParam ("compType", 0.0f); setParam ("compThresh", -20.0f); setParam ("compScFilter", 1.0f);
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.42f);
+            setMicEq (2, 0, 100.0f, 1, 1.4f, 0, -2.0f, 0, -1.4f);
+            setShotEq (0, 120.0f, 1, 1.8f, 0, -2.2f, 0, -1.8f);
             break;
 
-        case 20: // 21. Drums - Stadium Massive Arena (65m)
+        case 21: // 21. Drums - Stadium Massive Arena (65m)
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("pairSpread", 1.22f); setParam ("roomAttack", 0.42f); setParam ("roomAirTail", 0.54f);
             setMics (0.0f, 0.18f, 0.92f, 0.0f, 0.56f, 0.46f, -0.82f, 0.88f, 0.46f, 0.82f, 0.88f, 0.46f);
@@ -4803,9 +4981,11 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 2.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -2.2f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.2f);
             setParam ("compType", 0.0f); setParam ("compThresh", -21.0f); setParam ("compScFilter", 1.0f);
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.46f);
+            setMicEq (2, 0, 95.0f, 1, 1.6f, 0, -2.2f, 0, -1.8f);
+            setShotEq (0, 115.0f, 1, 2.0f, 0, -2.4f, 0, -2.2f);
             break;
 
-        case 21: // 22. Drums - Transient-Safe Arena Bloom (Attack)
+        case 22: // 22. Drums - Transient-Safe Arena Bloom (Attack)
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("roomAttack", 0.65f); setParam ("pairSpread", 1.28f); setParam ("roomAirTail", 0.56f);
             setMics (0.0f, 0.14f, 0.98f, 0.0f, 0.56f, 0.58f, -0.80f, 0.86f, 0.48f, 0.80f, 0.86f, 0.48f);
@@ -4813,9 +4993,10 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqLowFreq", 0.0f); setParam ("eqLow", 1.8f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.6f);
             setParam ("compType", 0.0f); setParam ("compThresh", -18.5f); setParam ("compMix", 0.75f); setParam ("compScFilter", 1.0f);
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.44f);
+            setShotEq (3, 130.0f, 2, 0.0f, 0, -2.0f, 1, -1.4f);
             break;
 
-        case 22: // 23. Drums - Close Mic NY Slam + Clean Hall
+        case 23: // 23. Drums - Close Mic NY Slam + Clean Hall
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("roomAttack", 0.36f); setParam ("roomAirTail", 0.44f);
             setMics (0.0f, 0.16f, 0.98f, 0.0f, 0.54f, 0.40f, -0.74f, 0.82f, 0.32f, 0.74f, 0.82f, 0.32f);
@@ -4825,7 +5006,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 3.0f); setParam ("parCompAmt", 0.46f);
             break;
 
-        case 23: // 24. Drums - 360 Infinity Hall Swirl (Close Fixed, Mics 2-4 weaving figure-8!)
+        case 24: // 24. Drums - 360 Infinity Hall Swirl (Close Fixed, Mics 2-4 weaving figure-8!)
             showMotionTab = true;
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("roomAttack", 0.42f); setParam ("pairSpread", 1.25f); setParam ("roomAirTail", 0.55f);
@@ -4836,7 +5017,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 1.0f); setParam ("parCompAmt", 0.42f);
             break;
 
-        case 24: // 25. Drums - 360 Backbeat Comb Phaser (F-B Smooth, PHASE OFF + Polarity Inv, 90 deg!)
+        case 25: // 25. Drums - 360 Backbeat Comb Phaser (F-B Smooth, PHASE OFF + Polarity Inv, 90 deg!)
             showMotionTab = true;
             setParam ("chainOrder", 2.0f); setParam ("source", 1.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("phaseAlign", 0.0f); setParam ("phaseInvert", 1.0f); setParam ("roomAirTail", 0.36f);
@@ -4850,7 +5031,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
         // =====================================================================
         // D. GUITARS — CABS, FRFR & NAM / PEDALBOARDS (26..32)
         // =====================================================================
-        case 25: // 26. Guitar - Venue Rock Cab Live (Mono)
+        case 26: // 26. Guitar - Venue Rock Cab Live (Mono)
             setParam ("chainOrder", 2.0f); setParam ("source", 4.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAirTail", 0.32f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 0.0f); setParam ("liveFxTone", 0.0f); setParam ("liveFxTime", 78.0f); setParam ("liveFxMix", 0.18f);
@@ -4860,7 +5041,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 0.0f); setParam ("compThresh", -17.5f); setParam ("compMix", 0.80f);
             break;
 
-        case 26: // 27. Guitar - Stadium Wide Stereo Wall
+        case 27: // 27. Guitar - Stadium Wide Stereo Wall
             setParam ("chainOrder", 2.0f); setParam ("source", 5.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("pairSpread", 1.24f); setParam ("roomAirTail", 0.46f);
             setParam ("liveFxOn", 1.0f); setParam ("liveFxMode", 1.0f); setParam ("liveFxTone", 2.0f); setParam ("liveFxTime", 112.0f); setParam ("liveFxMix", 0.26f);
@@ -4868,9 +5049,10 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.24f);
             setParam ("eqHpf", 80.0f); setParam ("eqMidFreq", 1.0f); setParam ("eqMid", -1.8f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 1.2f);
             setParam ("compType", 1.0f); setParam ("compThresh", -16.5f); setParam ("compScFilter", 1.0f);
+            setShotEq (3, 180.0f, 2, 0.0f, 0, -2.0f, 1, 1.2f);
             break;
 
-        case 27: // 28. Guitar - NAM / Pedalboard Line Direct Stadium
+        case 28: // 28. Guitar - NAM / Pedalboard Line Direct Stadium
             setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAttack", 0.30f); setParam ("pairSpread", 1.20f); setParam ("roomAirTail", 0.46f);
             setMics (0.0f, 0.16f, 1.00f, 0.0f, 0.50f, 0.34f, -0.74f, 0.80f, 0.24f, 0.74f, 0.80f, 0.24f);
@@ -4878,7 +5060,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 1.0f); setParam ("compThresh", -16.0f); setParam ("compMix", 0.65f);
             break;
 
-        case 28: // 29. Guitar - NAM / Modeler FRFR White 12" Club
+        case 29: // 29. Guitar - NAM / Modeler FRFR White 12" Club
             setParam ("chainOrder", 2.0f); setParam ("source", 8.0f); setParam ("monitorType", 0.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f);
             setParam ("mainStereo", 0.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.34f);
             setMics (0.08f, 0.14f, 1.02f, -0.26f, 0.48f, 0.30f, -0.58f, 0.76f, 0.16f, 0.58f, 0.76f, 0.16f);
@@ -4886,15 +5068,16 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 0.0f); setParam ("compThresh", -17.0f); setParam ("compMix", 0.75f);
             break;
 
-        case 29: // 30. Guitar - Dual Stereo FRFR Rig (Concert Hall)
+        case 30: // 30. Guitar - Dual Stereo FRFR Rig (Concert Hall)
             setParam ("chainOrder", 2.0f); setParam ("source", 8.0f); setParam ("monitorType", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f);
             setParam ("mainStereo", 1.0f); setParam ("roomDeMud", 1.0f); setParam ("pairSpread", 1.26f); setParam ("roomAttack", 0.28f); setParam ("roomAirTail", 0.48f);
             setMics (0.0f, 0.18f, 0.96f, 0.0f, 0.52f, 0.40f, -0.78f, 0.82f, 0.30f, 0.78f, 0.82f, 0.30f);
             setParam ("eqType", 0.0f); setParam ("consoleDrive", 0.22f); setParam ("eqHpf", 78.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.4f);
             setParam ("compType", 1.0f); setParam ("compThresh", -16.0f); setParam ("compMix", 0.70f);
+            setShotEq (3, 175.0f, 2, 0.0f, 0, -1.8f, 2, 1.2f);
             break;
 
-        case 30: // 31. Guitar - 360 Natural Microshift (Organic Drift, MIR:XY non-cyclic human width!)
+        case 31: // 31. Guitar - 360 Natural Microshift (Organic Drift, MIR:XY non-cyclic human width!)
             showMotionTab = true;
             setParam ("chainOrder", 2.0f); setParam ("source", 4.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f);
             setParam ("phaseAlign", 0.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.36f);
@@ -4905,7 +5088,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("eqType", 0.0f); setParam ("consoleDrive", 0.28f); setParam ("eqHpf", 85.0f); setParam ("eqMidFreq", 2.0f); setParam ("eqMid", 1.2f);
             break;
 
-        case 31: // 32. Guitar - 360 Variable Haas Wall (F-B Linear: Close L fixed, Shot R sweeping linearly!)
+        case 32: // 32. Guitar - 360 Variable Haas Wall (F-B Linear: Close L fixed, Shot R sweeping linearly!)
             showMotionTab = true;
             setParam ("chainOrder", 2.0f); setParam ("source", 4.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f);
             setParam ("phaseAlign", 0.0f); setParam ("roomDeMud", 1.0f);
@@ -4919,7 +5102,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
         // =====================================================================
         // E. BASS — LIVE RIGS, FRFR 15" & SUB PA (33..36)
         // =====================================================================
-        case 32: // 33. Bass - Venue Live Amp Weight (Pultec)
+        case 33: // 33. Bass - Venue Live Amp Weight (Pultec)
             setParam ("chainOrder", 2.0f); setParam ("source", 6.0f); setParam ("room", 0.0f); setParam ("walls", 0.0f); setParam ("roomAirTail", 0.20f);
             setMics (0.0f, 0.14f, 1.04f, -0.24f, 0.46f, 0.18f, -0.48f, 0.72f, 0.0f, 0.48f, 0.72f, 0.0f);
             setParam ("eqType", 1.0f); setParam ("eqTubeModel", 1.0f); setParam ("consoleDrive", 0.30f);
@@ -4927,7 +5110,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 1.0f); setParam ("compThresh", -18.5f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 33: // 34. Bass - Modern Rig FRFR 15" Arena
+        case 34: // 34. Bass - Modern Rig FRFR 15" Arena
             setParam ("chainOrder", 2.0f); setParam ("source", 8.0f); setParam ("monitorType", 1.0f); setParam ("room", 2.0f); setParam ("walls", 0.0f);
             setParam ("mainStereo", 0.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.26f);
             setMics (0.0f, 0.14f, 1.04f, 0.0f, 0.48f, 0.24f, -0.60f, 0.74f, 0.12f, 0.60f, 0.74f, 0.12f);
@@ -4936,7 +5119,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 0.0f); setParam ("compThresh", -19.0f); setParam ("compScFilter", 1.0f);
             break;
 
-        case 34: // 35. Bass - Stadium Sub Anchor + Close Crush
+        case 35: // 35. Bass - Stadium Sub Anchor + Close Crush
             setParam ("chainOrder", 2.0f); setParam ("source", 6.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f);
             setParam ("roomAirTail", 0.26f);
             setMics (0.0f, 0.12f, 1.04f, 0.0f, 0.48f, 0.28f, -0.66f, 0.76f, 0.16f, 0.66f, 0.76f, 0.16f);
@@ -4946,7 +5129,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("parCompOn", 1.0f); setParam ("parCompRoute", 3.0f); setParam ("parCompAmt", 0.34f);
             break;
 
-        case 35: // 36. Synth / Keys - 360 Organic Drift Space (Stadium 65m, non-cyclic wide motion!)
+        case 36: // 36. Synth / Keys - 360 Organic Drift Space (Stadium 65m, non-cyclic wide motion!)
             showMotionTab = true;
             setParam ("source", 7.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("phaseAlign", 0.0f); setParam ("roomAttack", 0.32f); setParam ("roomAirTail", 0.62f);
@@ -4961,25 +5144,28 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
         // =====================================================================
         // F. FULL BAND, PA LINE ARRAY & AUX BUSES (37..40)
         // =====================================================================
-        case 36: // 37. Full Band - Concert Hall Broadcast Mix
+        case 37: // 37. Full Band - Concert Hall Broadcast Mix
             setParam ("chainOrder", 4.0f); setParam ("source", 2.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("pairSpread", 1.12f); setParam ("roomAirTail", 0.48f);
             setMics (0.0f, 0.24f, 0.94f, 0.0f, 0.56f, 0.40f, -0.68f, 0.82f, 0.30f, 0.68f, 0.82f, 0.30f);
             setParam ("eqType", 0.0f); setParam ("eqTubeModel", 0.0f); setParam ("consoleDrive", 0.16f);
             setParam ("eqHpf", 38.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.2f); setParam ("eqHighFreq", 3.0f); setParam ("eqHigh", 1.4f);
             setParam ("compType", 2.0f); setParam ("compThresh", -14.5f); setParam ("compScFilter", 1.0f);
+            setShotEq (3, 150.0f, 2, 0.0f, 0, -1.6f, 2, 1.4f);
             break;
 
-        case 37: // 38. PA System - Line Array + Subs (Stadium FOH)
+        case 38: // 38. PA System - Line Array + Subs (Stadium FOH)
             setParam ("chainOrder", 2.0f); setParam ("source", 9.0f); setParam ("room", 2.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("roomAttack", 0.24f); setParam ("pairSpread", 1.18f); setParam ("roomAirTail", 0.44f);
             setMics (0.0f, 0.24f, 0.94f, 0.0f, 0.56f, 0.38f, -0.74f, 0.84f, 0.30f, 0.74f, 0.84f, 0.30f);
             setParam ("eqType", 3.0f); setParam ("eqTubeModel", 3.0f); setParam ("consoleDrive", 0.14f);
             setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.2f); setParam ("eqHighFreq", 2.0f); setParam ("eqHigh", 1.0f);
             setParam ("compType", 2.0f); setParam ("compThresh", -15.0f); setParam ("compScFilter", 1.0f);
+            setMicEq (2, 3, 125.0f, 2, 0.0f, 0, -1.6f, 2, 1.0f);
+            setShotEq (3, 160.0f, 2, 0.0f, 0, -1.8f, 2, 1.2f);
             break;
 
-        case 38: // 39. PA System - JBL Wedge Stage Re-Mic (Club)
+        case 39: // 39. PA System - JBL Wedge Stage Re-Mic (Club)
             setParam ("chainOrder", 2.0f); setParam ("source", 3.0f); setParam ("monitorType", 2.0f); setParam ("room", 0.0f); setParam ("walls", 1.0f); setParam ("mainStereo", 1.0f);
             setParam ("roomAirTail", 0.34f);
             setMics (0.0f, 0.20f, 0.96f, 0.0f, 0.52f, 0.36f, -0.64f, 0.78f, 0.26f, 0.64f, 0.78f, 0.26f);
@@ -4988,7 +5174,7 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
             setParam ("compType", 0.0f); setParam ("compThresh", -16.0f); setParam ("compMix", 0.75f);
             break;
 
-        case 39: // 40. Aux 100% Wet - Concert Hall Reverb Bus
+        case 40: // 40. Aux 100% Wet - Concert Hall Reverb Bus
             setParam ("mode", 0.0f); setParam ("source", 0.0f); setParam ("room", 1.0f); setParam ("walls", 1.0f); setParam ("roomDeMud", 1.0f); setParam ("roomAirTail", 0.54f);
             setMics (0.0f, 0.18f, 0.0f, 0.0f, 0.52f, 0.60f, -0.78f, 0.84f, 0.60f, 0.78f, 0.84f, 0.60f);
             setParam ("eqOn", 1.0f); setParam ("eqHpf", 145.0f); setParam ("eqMidFreq", 0.0f); setParam ("eqMid", -1.5f); setParam ("compOn", 0.0f);
@@ -5014,52 +5200,53 @@ void ShangriLiveStudioEditor::applyFactoryPreset (int idx)
 void ShangriLiveStudioEditor::rebuildPresetMenu (const juce::String& selectPathOrEmpty, int selectFactoryIdx)
 {
     static const juce::StringArray factoryNames {
-        "01. Vocal - Stadium Rock Lead (Slap + Throw)",
-        "02. Vocal - Club Intimate Lead (Tape Slap)",
-        "03. Vocal - Concert Hall Epic Arena",
-        "04. Vocal - Arena Ballad (Long Throw + Bloom)",
-        "05. Vocal - Close Mic NY Crush (Upfront FOH)",
-        "06. Vocal - Backing Choir 360 Stage Arch",
-        "07. Vocal - Tight Club Haas Doubler (L/R)",
-        "08. Vocal - Pure Parallel Slap & Throw (No Stage)",
-        "09. 360 Microshift - F-B Linear Push-Pull (MIR:XY)",
-        "10. 360 Breath - F-B Smooth Groove (Start 0 deg)",
-        "11. 360 Pan - L-R Beat Ping-Pong (Start 270 deg)",
-        "12. 360 Cross - Diagonal Stadium X (MIR: X)",
-        "13. 360 Swell - Reverse Rush Ramp (85% Slow)",
-        "14. 360 Arch - Dry Center / Deep Sides (Stage Arch)",
-        "15. 360 Pendulum - Wide Sides / Deep Center (U-Arc)",
-        "16. 360 Doppler - Stadium 65m Fly-By (Circle 360)",
-        "17. 360 Quad - 4-Corner Arena Tour (Square)",
-        "18. 360 Bloom - Mono-to-Wide Cinema (V-Bloom)",
-        "19. Drums - Venue Club Punch (24m)",
-        "20. Drums - Concert Hall Big Kit (34m)",
-        "21. Drums - Stadium Massive Arena (65m)",
-        "22. Drums - Transient-Safe Arena Bloom (Attack)",
-        "23. Drums - Close Mic NY Slam + Clean Hall",
-        "24. Drums - 360 Infinity Hall Swirl (Close Fixed)",
-        "25. Drums - 360 Backbeat Comb Phaser (F-B Smooth)",
-        "26. Guitar - Venue Rock Cab Live (Mono)",
-        "27. Guitar - Stadium Wide Stereo Wall",
-        "28. Guitar - NAM / Pedalboard Line Direct Stadium",
-        "29. Guitar - NAM / Modeler FRFR White 12\" Club",
-        "30. Guitar - Dual Stereo FRFR Rig (Concert Hall)",
-        "31. Guitar - 360 Natural Microshift (Organic Drift)",
-        "32. Guitar - 360 Variable Haas Wall (F-B Linear)",
-        "33. Bass - Venue Live Amp Weight (El Gringo NY)",
-        "34. Bass - Modern Rig FRFR 15\" Arena",
-        "35. Bass - Stadium Sub Anchor + Close Crush",
-        "36. Synth / Keys - 360 Organic Drift Space (Stadium)",
-        "37. Full Band - Concert Hall Broadcast Mix",
-        "38. PA System - Line Array + Subs (Stadium FOH)",
-        "39. PA System - JBL Wedge Stage Re-Mic (Club)",
-        "40. Aux 100% Wet - Concert Hall Reverb Bus"
+        "01. Default - Blank Canvas",
+        "02. Vocal - Stadium Rock Lead (Slap + Throw)",
+        "03. Vocal - Club Intimate Lead (Tape Slap)",
+        "04. Vocal - Concert Hall Epic Arena",
+        "05. Vocal - Arena Ballad (Long Throw + Bloom)",
+        "06. Vocal - Close Mic NY Crush (Upfront FOH)",
+        "07. Vocal - Backing Choir 360 Stage Arch",
+        "08. Vocal - Tight Club Haas Doubler (L/R)",
+        "09. Vocal - Pure Parallel Slap & Throw (No Stage)",
+        "10. 360 Microshift - F-B Linear Push-Pull (MIR:XY)",
+        "11. 360 Breath - F-B Smooth Groove (Start 0 deg)",
+        "12. 360 Pan - L-R Beat Ping-Pong (Start 270 deg)",
+        "13. 360 Cross - Diagonal Stadium X (MIR: X)",
+        "14. 360 Swell - Reverse Rush Ramp (85% Slow)",
+        "15. 360 Arch - Dry Center / Deep Sides (Stage Arch)",
+        "16. 360 Pendulum - Wide Sides / Deep Center (U-Arc)",
+        "17. 360 Doppler - Stadium 65m Fly-By (Circle 360)",
+        "18. 360 Quad - 4-Corner Arena Tour (Square)",
+        "19. 360 Bloom - Mono-to-Wide Cinema (V-Bloom)",
+        "20. Drums - Venue Club Punch (24m)",
+        "21. Drums - Concert Hall Big Kit (34m)",
+        "22. Drums - Stadium Massive Arena (65m)",
+        "23. Drums - Transient-Safe Arena Bloom (Attack)",
+        "24. Drums - Close Mic NY Slam + Clean Hall",
+        "25. Drums - 360 Infinity Hall Swirl (Close Fixed)",
+        "26. Drums - 360 Backbeat Comb Phaser (F-B Smooth)",
+        "27. Guitar - Venue Rock Cab Live (Mono)",
+        "28. Guitar - Stadium Wide Stereo Wall",
+        "29. Guitar - NAM / Pedalboard Line Direct Stadium",
+        "30. Guitar - NAM / Modeler FRFR White 12\" Club",
+        "31. Guitar - Dual Stereo FRFR Rig (Concert Hall)",
+        "32. Guitar - 360 Natural Microshift (Organic Drift)",
+        "33. Guitar - 360 Variable Haas Wall (F-B Linear)",
+        "34. Bass - Venue Live Amp Weight (El Gringo NY)",
+        "35. Bass - Modern Rig FRFR 15\" Arena",
+        "36. Bass - Stadium Sub Anchor + Close Crush",
+        "37. Synth / Keys - 360 Organic Drift Space (Stadium)",
+        "38. Full Band - Concert Hall Broadcast Mix",
+        "39. PA System - Line Array + Subs (Stadium FOH)",
+        "40. PA System - JBL Wedge Stage Re-Mic (Club)",
+        "41. Aux 100% Wet - Concert Hall Reverb Bus"
     };
 
     presetEntries.clear();
     presetBox.clear (juce::dontSendNotification);
 
-    presetBox.addSectionHeading ("FACTORY (40)");
+    presetBox.addSectionHeading ("FACTORY (41)");
     for (int i = 0; i < factoryNames.size(); ++i)
     {
         const int id = i + 1;
@@ -5179,7 +5366,7 @@ void ShangriLiveStudioEditor::syncPresetBoxSelectionOnly (const juce::String& se
             }
         }
     }
-    if (! matched && selectFactoryIdx >= 0 && selectFactoryIdx < 40)
+    if (! matched && selectFactoryIdx >= 0 && selectFactoryIdx < 41)
         targetMenuId = selectFactoryIdx + 1;
 
     activePresetMenuId = targetMenuId;
@@ -5212,7 +5399,7 @@ void ShangriLiveStudioEditor::selectPresetByMenuId (int menuId)
                 updateMotionMirrorUI (pMotionMirror != nullptr ? static_cast<int> (pMotionMirror->load (std::memory_order_relaxed)) : 1);
                 updateUndoRedoButtonsUI();
                 motionPad.repaint();
-                roomPad.repaint();
+                roomPad.invalidateStage();
             }
         }
         return;
@@ -5507,19 +5694,78 @@ void ShangriLiveStudioEditor::paint (juce::Graphics& g)
     g.fillAll (juce::Colour (0xff0d1117));
 }
 
+void ShangriLiveStudioEditor::setViewMode (LiveViewMode nextMode)
+{
+    if (viewMode == nextMode) return;
+    const bool wasRack = (viewMode == LiveViewMode::Rack);
+    viewMode = nextMode;
+    const bool isRack = (viewMode == LiveViewMode::Rack);
+
+    // En Modo Rack siempre refleja el MAIN FOH EQ para cero ambiguedad
+    if (isRack && activeEqSlot != 0)
+        setActiveEqSlot (0);
+
+    updateViewModeButtonsUI();
+    updateRackStageStatusUI();
+
+    const int logH = isRack ? 470 : 790;
+
+    // Pre-hornea el fondo 2x y acomoda controles ANTES de redimensionar la ventana -> 0 sobresaltos!
+    (void) assets->getOrCreateEditorBg (1260, logH, viewMode);
+    canvasRoot.setBounds (0, 0, 1260, logH);
+    layoutControls();
+
+    if (wasRack != isRack)
+    {
+        const juce::ScopedValueSetter<bool> switchGuard (isSwitchingViewMode, true);
+        const float sc = std::clamp (uiScaleDirty ? pendingUiScale : lastSavedUiScale, 0.75f, 1.35f);
+        const int targetW = static_cast<int> (std::round (1260.0f * sc));
+        const int targetH = static_cast<int> (std::round (static_cast<float> (logH) * sc));
+
+        canvasRoot.setTransform (juce::AffineTransform::scale (sc));
+
+        if (auto* c = getConstrainer())
+            c->setFixedAspectRatio (0.0);
+        setResizeLimits (945, static_cast<int> (std::round (logH * 0.75f)),
+                         1701, static_cast<int> (std::round (logH * 1.35f)));
+        setSize (targetW, targetH);
+        if (auto* c = getConstrainer())
+            c->setFixedAspectRatio (1260.0 / static_cast<double> (logH));
+    }
+
+    repaint();
+    canvasRoot.repaint();
+}
+
+void ShangriLiveStudioEditor::updateViewModeButtonsUI()
+{
+    viewRackBtn.setToggleState   (viewMode == LiveViewMode::Rack,   juce::dontSendNotification);
+    viewStudioBtn.setToggleState (viewMode == LiveViewMode::Studio, juce::dontSendNotification);
+    viewStageBtn.setToggleState  (viewMode == LiveViewMode::Stage,  juce::dontSendNotification);
+}
+
+void ShangriLiveStudioEditor::updateRackStageStatusUI()
+{
+    lastRoomOnUi  = (pRoomOn == nullptr) || (pRoomOn->load (std::memory_order_relaxed) >= 0.5f);
+    lastRoomIdxUi = pRoom != nullptr ? std::clamp (static_cast<int> (pRoom->load (std::memory_order_relaxed)), 0, 2) : 0;
+    static constexpr std::array<const char*, 3> rmNames { "VENUE", "CONCERT", "STADIUM" };
+    rackStageBtn.setToggleState (lastRoomOnUi, juce::dontSendNotification);
+    rackStageBtn.setButtonText  (lastRoomOnUi ? (juce::String ("STAGE ON: ") + rmNames[static_cast<size_t> (lastRoomIdxUi)])
+                                              : "STAGE: BYPASSED");
+}
+
 void ShangriLiveStudioEditor::resized()
 {
-    const float scaleX = static_cast<float> (getWidth())  / 1260.0f;
-    const float scaleY = static_cast<float> (getHeight()) / 790.0f;
-    const float scale  = std::clamp (std::min (scaleX, scaleY), 0.75f, 1.35f);
-    const float offX   = std::max (0.0f, (static_cast<float> (getWidth())  - 1260.0f * scale) * 0.5f);
-    const float offY   = std::max (0.0f, (static_cast<float> (getHeight()) - 790.0f  * scale) * 0.5f);
-    canvasRoot.setTransform (juce::AffineTransform::scale (scale).translated (offX, offY));
+    const float scaleX = static_cast<float> (getWidth()) / 1260.0f;
+    const float scale  = std::clamp (scaleX, 0.75f, 1.35f);
+    const float offX   = std::max (0.0f, (static_cast<float> (getWidth()) - 1260.0f * scale) * 0.5f);
+    // Anclado arriba (offY = 0) y escalado por ancho: cero salto/encogimiento mientras Logic ajusta la ventana AU!
+    canvasRoot.setTransform (juce::AffineTransform::scale (scale).translated (offX, 0.0f));
 
-    if (std::abs (scale - lastSavedUiScale) > 0.005f)
+    if (! isSwitchingViewMode && std::abs (scale - pendingUiScale) > 0.003f)
     {
-        lastSavedUiScale = scale;
-        audioProcessor.apvts.state.setProperty ("uiScale", static_cast<double> (scale), nullptr);
+        pendingUiScale = scale;
+        uiScaleDirty   = true;
     }
 }
 
@@ -5534,55 +5780,93 @@ void ShangriLiveStudioEditor::layoutControls()
 
     presetLbl.setBounds     (26,  73, 48,  22);
     prevPresetBtn.setBounds (76,  73, 22,  22);
-    presetBox.setBounds     (100, 73, 216, 22);
-    nextPresetBtn.setBounds (318, 73, 22,  22);
-    presetMenuBtn.setBounds (344, 73, 44,  22);
+    presetBox.setBounds     (100, 73, 212, 22);
+    nextPresetBtn.setBounds (314, 73, 22,  22);
+    presetMenuBtn.setBounds (340, 73, 44,  22);
 
-    abABtn.setBounds        (398, 73, 23,  22);
-    abBBtn.setBounds        (423, 73, 23,  22);
-    abCopyBtn.setBounds     (448, 73, 32,  22);
-    undoBtn.setBounds       (486, 73, 23,  22);
-    redoBtn.setBounds       (511, 73, 23,  22);
+    abABtn.setBounds        (394, 73, 23,  22);
+    abBBtn.setBounds        (419, 73, 23,  22);
+    abCopyBtn.setBounds     (444, 73, 32,  22);
+    undoBtn.setBounds       (482, 73, 23,  22);
+    redoBtn.setBounds       (507, 73, 23,  22);
 
-    snapCenterBtn.setBounds (550, 73, 104, 22);
-    link34Btn.setBounds     (660, 73, 82,  22);
-    centerSelBtn.setBounds  (748, 73, 92,  22);
-    hqModeBtn.setBounds     (896, 73, 132, 22);
-    tipsBtn.setBounds       (1038, 73, 74,  22);
-    expandStageBtn.setBounds(1120, 73, 110, 22);
+    snapCenterBtn.setBounds (546, 73, 104, 22);
+    link34Btn.setBounds     (656, 73, 82,  22);
+    centerSelBtn.setBounds  (744, 73, 92,  22);
+    rackStageBtn.setBounds  (546, 73, 196, 22);
 
-    const bool showRacks    = ! stageExpanded;
-    const bool showChambers = showRacks && (rightPanelTab == 0);
-    const bool showMotion   = showRacks && (rightPanelTab == 1);
+    hqModeBtn.setBounds     (872,  73, 132, 22);
+    tipsBtn.setBounds       (1012, 73, 66,  22);
+    viewRackBtn.setBounds   (1086, 73, 44,  22);
+    viewStudioBtn.setBounds (1132, 73, 50,  22);
+    viewStageBtn.setBounds  (1184, 73, 48,  22);
 
+    const bool isRack       = (viewMode == LiveViewMode::Rack);
+    const bool isStage      = (viewMode == LiveViewMode::Stage);
+    const bool isStudio     = (viewMode == LiveViewMode::Studio);
+    const bool showChambers = isStudio && (rightPanelTab == 0);
+    const bool showMotion   = isStudio && (rightPanelTab == 1);
+
+    snapCenterBtn.setVisible (! isRack);
+    link34Btn.setVisible     (! isRack);
+    centerSelBtn.setVisible  (! isRack);
+    rackStageBtn.setVisible  (isRack);
+
+    // Stage 3D + faders visibles en STUDIO y STAGE (ocultos en RACK -> 0% GPU!)
     for (auto* c : std::initializer_list<juce::Component*> {
-        &liveFxBtn, &liveFxModeLbl, &liveFxModeBox, &liveFxToneLbl, &liveFxToneBox,
-        &liveFxTimeLbl, &liveFxTimeSlider, &liveFxMixLbl, &liveFxMixSlider,
-        &sourceLbl, &sourceBox, &monitorLbl, &monitorBox, &roomLbl, &roomBox, &wallsLbl, &wallsBox,
-        &eqTubeLbl, &eqTubeBox, &inGainLbl, &inGainSlider, &driveLbl, &driveSlider,
-        &chambersTabBtn, &motionTabBtn,
-        &eqSlotMainBtn, &eqSlotMic2Btn, &eqSlotMic3Btn, &eqSlotMic4Btn, &eqSlotInfoLbl,
-        &eqOnBtn, &eqTypeLbl, &eqTypeBox,
-        &eqHpfKnob, &eqLowDualKnob, &eqMidDualKnob, &eqHighDualKnob,
-        &compOnBtn, &compLbl, &compBox, &compScLinkBtn, &compScFiltBtn,
-        &compThreshLbl, &compThreshSlider, &compMixLbl, &compMixSlider,
-        &parCompOnBtn, &parAmtLbl, &parAmtSlider, &parRouteLbl, &parRouteBox,
+        &roomPad, &roomDeMudBtn, &mainStereoBtn, &roomOnBtn,
+        &mic1SelBtn, &mic1GainSlider, &solo1Btn,
+        &mic2SelBtn, &mic2GainSlider, &solo2Btn,
+        &mic3SelBtn, &mic3GainSlider, &solo3Btn,
+        &mic4SelBtn, &mic4GainSlider, &solo4Btn,
+        &pairWidthLbl, &pairWidthSlider, &stageAttackLbl, &stageAttackSlider, &airTailLbl, &airTailSlider
+    })
+    {
+        c->setVisible (! isRack);
+    }
+
+    // Controles visibles en RACK y STUDIO (ocultos en STAGE)
+    for (auto* c : std::initializer_list<juce::Component*> {
+        &liveFxBtn, &eqTubeBox, &inGainLbl, &inGainSlider, &driveLbl, &driveSlider,
+        &eqOnBtn, &eqTypeBox, &eqHpfKnob, &eqLowDualKnob, &eqMidDualKnob, &eqHighDualKnob,
+        &compOnBtn, &parCompOnBtn, &compBox, &compThreshLbl, &compThreshSlider, &compMixLbl, &compMixSlider,
         &outGainLbl, &outGainSlider, &monoCheckBtn, &ioLockBtn
     })
     {
-        c->setVisible (showRacks);
+        c->setVisible (! isStage);
+    }
+
+    // Controles de Chambers + 360 ON visibles en RACK o segun pestana en STUDIO
+    for (auto* c : std::initializer_list<juce::Component*> {
+        &chamberOnBtn, &chamberBox, &chMixLbl, &chMixSlider, &chDecayLbl, &chDecaySlider
+    })
+    {
+        c->setVisible (isRack || showChambers);
+    }
+    motionOnBtn.setVisible (isRack || showMotion);
+
+    // Controles exclusivos de STUDIO (Chambers extra, 360 extra, EQ tabs, LiveFX details, etc.)
+    for (auto* c : std::initializer_list<juce::Component*> {
+        &liveFxModeLbl, &liveFxModeBox, &liveFxToneLbl, &liveFxToneBox,
+        &liveFxTimeLbl, &liveFxTimeSlider, &liveFxMixLbl, &liveFxMixSlider,
+        &sourceLbl, &monitorLbl, &roomLbl, &wallsLbl, &eqTubeLbl,
+        &chambersTabBtn, &motionTabBtn,
+        &eqSlotMainBtn, &eqSlotMic2Btn, &eqSlotMic3Btn, &eqSlotMic4Btn, &eqSlotInfoLbl, &eqTypeLbl,
+        &compLbl, &compScLinkBtn, &compScFiltBtn, &parAmtLbl, &parAmtSlider, &parRouteLbl, &parRouteBox
+    })
+    {
+        c->setVisible (isStudio);
     }
 
     for (auto* c : std::initializer_list<juce::Component*> {
-        &chamberOnBtn, &chamberLbl, &chamberBox, &loadIRBtn, &irNameLbl,
-        &chMixLbl, &chMixSlider, &chDecayLbl, &chDecaySlider, &chPreLbl, &chPreSlider, &chWidthLbl, &chWidthSlider
+        &chamberLbl, &loadIRBtn, &irNameLbl, &chPreLbl, &chPreSlider, &chWidthLbl, &chWidthSlider
     })
     {
         c->setVisible (showChambers);
     }
 
     for (auto* c : std::initializer_list<juce::Component*> {
-        &motionOnBtn, &motionModeBtn, &motionMic1Btn, &motionMic2Btn, &motionMic3Btn, &motionMic4Btn, &motionMirrorBtn,
+        &motionModeBtn, &motionMic1Btn, &motionMic2Btn, &motionMic3Btn, &motionMic4Btn, &motionMirrorBtn,
         &motionPad, &motionShapeSelector,
         &motionRevBtn, &motionRetrigBtn, &motionSyncBtn, &motionRateBox,
         &motionDepthXLbl, &motionDepthXSlider, &motionDepthYLbl, &motionDepthYSlider, &motionStartLbl, &motionStartSlider
@@ -5591,12 +5875,65 @@ void ShangriLiveStudioEditor::layoutControls()
         c->setVisible (showMotion);
     }
 
-    if (stageExpanded)
+    // Selectores de Stage visibles tanto en STUDIO como en STAGE (Expanded)!
+    for (auto* c : std::initializer_list<juce::Component*> { &sourceBox, &monitorBox, &roomBox, &wallsBox })
+        c->setVisible (! isRack);
+
+    if (isRack)
     {
-        roomDeMudBtn.setBounds  (928,  113, 80,  20);
-        mainStereoBtn.setBounds (1016, 113, 114, 20);
-        roomOnBtn.setBounds     (1138, 113, 86,  20);
-        roomPad.setBounds       (36,   138, 1188, 534);
+        chamberOnBtn.setButtonText ("CH ON");
+        motionOnBtn.setButtonText  ("360 ON");
+
+        // 1. PREAMP & LIVE FX (24..202, y=108..458)
+        liveFxBtn.setBounds      (36,  142, 154, 20);
+        eqTubeBox.setBounds      (36,  170, 154, 23);
+        inGainLbl.setBounds      (65,  212, 96,  12); inGainSlider.setBounds    (75,  226, 76, 88);
+        driveLbl.setBounds       (65,  328, 96,  12); driveSlider.setBounds     (75,  342, 76, 88);
+
+        // 2. FOH CONSOLE EQ (MAIN) (210..706, y=108..458) — 4 perillas hardware generosas!
+        eqOnBtn.setBounds        (224, 142, 76,  20);
+        eqTypeBox.setBounds      (332, 166, 252, 24);
+        eqHpfKnob.setBounds      (218, 214, 120, 180);
+        eqLowDualKnob.setBounds  (338, 214, 120, 180);
+        eqMidDualKnob.setBounds  (458, 214, 120, 180);
+        eqHighDualKnob.setBounds (578, 214, 120, 180);
+
+        // 3. DYNAMICS (714..906, y=108..458)
+        compOnBtn.setBounds      (726, 142, 78,  20);
+        parCompOnBtn.setBounds   (810, 142, 84,  20);
+        compBox.setBounds        (726, 170, 168, 23);
+        compThreshLbl.setBounds  (762, 212, 96,  12); compThreshSlider.setBounds (772, 226, 76, 88);
+        compMixLbl.setBounds     (762, 328, 96,  12); compMixSlider.setBounds    (772, 342, 76, 88);
+
+        // 4. CHAMBERS & 360 (914..1104, y=108..458)
+        chamberOnBtn.setBounds   (926,  142, 78,  20);
+        motionOnBtn.setBounds    (1010, 142, 82,  20);
+        chamberBox.setBounds     (926,  170, 166, 23);
+        chMixLbl.setBounds       (961,  212, 96,  12); chMixSlider.setBounds      (971, 226, 76, 88);
+        chDecayLbl.setBounds     (951,  328, 116, 12); chDecaySlider.setBounds    (971, 342, 76, 88);
+
+        // 5. MASTER (1112..1236, y=108..458)
+        outGainLbl.setBounds     (1130, 206, 88,  12); outGainSlider.setBounds    (1131, 220, 86, 100);
+        monoCheckBtn.setBounds   (1122, 370, 104, 22);
+        ioLockBtn.setBounds      (1122, 400, 104, 22);
+        return;
+    }
+
+    chamberOnBtn.setButtonText ("ON");
+    motionOnBtn.setButtonText  ("ON");
+
+    if (isStage)
+    {
+        // Selectores directos de Source, PA/Monitor, Venue y Acoustics en la barra superior de Expanded Stage!
+        sourceBox.setBounds      (192, 113, 126, 20);
+        monitorBox.setBounds     (324, 113, 126, 20);
+        roomBox.setBounds        (456, 113, 118, 20);
+        wallsBox.setBounds       (580, 113, 118, 20);
+
+        roomDeMudBtn.setBounds   (928,  113, 80,  20);
+        mainStereoBtn.setBounds  (1016, 113, 114, 20);
+        roomOnBtn.setBounds      (1138, 113, 86,  20);
+        roomPad.setBounds        (36,   138, 1188, 534);
 
         const int yBtn = 678, yKnb = 698;
         mic1SelBtn.setBounds     (72,   yBtn, 76, 17); mic1GainSlider.setBounds    (76,   yKnb, 68, 68); solo1Btn.setBounds (146, yKnb + 18, 22, 22);
@@ -5609,6 +5946,7 @@ void ShangriLiveStudioEditor::layoutControls()
         return;
     }
 
+    // STUDIO (Vista completa 1260x790)
     liveFxBtn.setBounds       (36,  132, 232, 22);
     liveFxModeLbl.setBounds   (36,  158, 112, 12); liveFxModeBox.setBounds    (36,  171, 112, 22);
     liveFxToneLbl.setBounds   (156, 158, 112, 12); liveFxToneBox.setBounds    (156, 171, 112, 22);
@@ -5624,7 +5962,6 @@ void ShangriLiveStudioEditor::layoutControls()
     inGainLbl.setBounds   (46,  444, 92,  12); inGainSlider.setBounds (56,  458, 70, 82);
     driveLbl.setBounds    (166, 444, 92,  12); driveSlider.setBounds  (176, 458, 70, 82);
 
-    // LIVE VENUE 3D STAGE (7 perillas limpias abajo con STAGE ATTACK)
     roomDeMudBtn.setBounds  (640, 113, 80,  20);
     mainStereoBtn.setBounds (728, 113, 114, 20);
     roomOnBtn.setBounds     (850, 113, 86,  20);
@@ -5638,11 +5975,9 @@ void ShangriLiveStudioEditor::layoutControls()
     stageAttackLbl.setBounds (762, 469, 92, 13); stageAttackSlider.setBounds (778, 485, 60, 65);
     airTailLbl.setBounds     (858, 469, 76, 13); airTailSlider.setBounds     (866, 485, 60, 65);
 
-    // PANEL DERECHO CON PESTANAS [ ECHO CHAMBERS ] | [ 360 MOTION ]
     chambersTabBtn.setBounds (974,  112, 124, 22);
     motionTabBtn.setBounds   (1102, 112, 120, 22);
 
-    // Pestana 0: ECHO CHAMBERS & IR
     chamberOnBtn.setBounds (1154, 141, 72,  20);
     chamberLbl.setBounds   (972,  144, 160, 13); chamberBox.setBounds (972, 164, 252, 24);
     loadIRBtn.setBounds    (972,  196, 114, 24); irNameLbl.setBounds  (1092, 196, 132, 24);
@@ -5651,7 +5986,6 @@ void ShangriLiveStudioEditor::layoutControls()
     chPreLbl.setBounds     (990,  384, 96,  13); chPreSlider.setBounds   (998,  399, 80, 86);
     chWidthLbl.setBounds   (1110, 384, 96,  13); chWidthSlider.setBounds (1118, 399, 80, 86);
 
-    // Pestana 1: 360° MOTION ANIMATOR (FOH Acoustic Trapezoid Radar)
     motionOnBtn.setBounds         (968,  139, 42,  21);
     motionModeBtn.setBounds       (1013, 139, 50,  21);
     motionMic1Btn.setBounds       (1066, 139, 23,  21);
@@ -5669,7 +6003,6 @@ void ShangriLiveStudioEditor::layoutControls()
     motionDepthYLbl.setBounds     (1055, 446, 86, 13); motionDepthYSlider.setBounds (1063, 460, 70, 84);
     motionStartLbl.setBounds      (1142, 446, 86, 13); motionStartSlider.setBounds  (1150, 460, 70, 84);
 
-    // FOH CONSOLE EQ (Selector por Mic [MAIN|2|3|4] + Hardware HPF + 3 Perillas Concentricas de 5 frecuencias)
     eqSlotMainBtn.setBounds  (178, 573, 54,  20);
     eqSlotMic2Btn.setBounds  (236, 573, 60,  20);
     eqSlotMic3Btn.setBounds  (300, 573, 62,  20);
