@@ -8,6 +8,13 @@
 #include <utility>
 #include <vector>
 
+enum class LiveViewMode : int
+{
+    Rack   = 0,
+    Studio = 1,
+    Stage  = 2
+};
+
 enum class LiveKnobStyle : int
 {
     BrushedSteel = 0,
@@ -28,7 +35,7 @@ struct SharedLiveAssets
 
     const juce::Image& getOrCreateKnobCapCache (int diameterPx, LiveKnobStyle style = LiveKnobStyle::BrushedSteel);
     const juce::Image& getOrCreateVuFaceplate (int width, int height, bool showGR);
-    const juce::Image& getOrCreateEditorBg (int width, int height, bool stageExpanded);
+    const juce::Image& getOrCreateEditorBg (int width, int height, LiveViewMode viewMode);
     const juce::Image& getOrCreateStageRoomBg (int roomIdx, int width, int height);
 
     // Carga bajo demanda (Lazy Loading): decodifica cada recinto y fuente solo cuando se usa (~70% menos RAM UI!)
@@ -40,16 +47,17 @@ struct SharedLiveAssets
 
     const juce::Image& getMicHoloImage (int idx); // Lazy: hornea holograma menta solo si 360 Motion anima ese atril
 
-    juce::Image chassisImage;
     juce::Image neonTitleImg;
     std::array<juce::Image, 4> micImgs; // 0: Stage Close, 1: FOH Pair, 2: Shotgun L, 3: Shotgun R
 
 private:
     juce::Image loadVenueRawTemp (int roomIdx) const;
+    juce::Image loadChassisTemp() const;
     static juce::Image loadBinaryResourceImage (int resIdx);
 
     std::array<int, 3> venueResIdx { -1, -1, -1 }; // 0: Venue Club, 1: Concert Hall, 2: Stadium
     std::array<int, 7> sourceResIdx { -1, -1, -1, -1, -1, -1, -1 };
+    int chassisResIdx = -1;
     int paLineArrayResIdx = -1, frfrGuitarResIdx = -1, frfrBassResIdx = -1, lineDirectResIdx = -1;
 
     std::array<juce::Image, 4> micHoloImgs;
@@ -61,9 +69,10 @@ private:
     int vuOutW = 0, vuOutH = 0;
     int vuGrW  = 0, vuGrH  = 0;
 
-    juce::Image bgNormal, bgExpanded;
+    juce::Image bgNormal, bgExpanded, bgRack;
     int bgNormW = 0, bgNormH = 0;
     int bgExpW  = 0, bgExpH  = 0;
+    int bgRackW = 0, bgRackH = 0;
 
     std::array<juce::Image, 6> stageRoomCache;
     std::array<int, 6> stageRoomW { 0, 0, 0, 0, 0, 0 }, stageRoomH { 0, 0, 0, 0, 0, 0 };
@@ -369,6 +378,7 @@ public:
     void setLinkShotguns (bool link) { linkShotguns = link; stageStaticDirty = true; repaint(); }
     bool isShotgunsLinked() const { return linkShotguns; }
     void setShowTipsOverlay (bool show) { showTipsOverlay = show; repaint(); }
+    void invalidateStage() { stageStaticDirty = true; repaint(); }
     void setSelectedStand (int idx);
     int getSelectedStand() const { return selectedStand; }
     void centerStand (int idx);
@@ -451,8 +461,10 @@ private:
     void updateStandFromBasePoint (int idx, juce::Point<float> targetBase, juce::Rectangle<float> area);
     void drawAmpFallback (juce::Graphics& g, float cx, float floorY, int sourceIdx, int monitorIdx, bool mainStereo, float scale, float alpha) const;
     void drawTipsOverlay (juce::Graphics& g, juce::Rectangle<float> area, int sourceIdx) const;
-    void drawSingleStand (juce::Graphics& g, int idx, juce::Rectangle<float> area, int roomIdx, bool roomIsOn, bool mainStereo, float pairW, float stageAlpha, bool isAnim) const;
+    void drawSingleStand (juce::Graphics& g, int idx, juce::Rectangle<float> area, int roomIdx, bool roomIsOn, bool mainStereo, float pairW, float stageAlpha, bool isAnim,
+                          std::array<juce::Rectangle<float>, 4>* placedTags = nullptr, int* placedCount = nullptr) const;
     juce::Rectangle<int> computeAnimatedDirtyRect() const;
+    void renderStageStaticScene (juce::Graphics& g, int cw, int ch);
     void rebuildStageStaticCache (int w, int h);
     void invalidateStageStaticCache() noexcept { stageStaticDirty = true; }
 
@@ -492,6 +504,8 @@ private:
     int stageStaticW = 0, stageStaticH = 0;
     bool stageStaticDirty = true;
     juce::Rectangle<int> prevDynBounds;
+    std::array<juce::Rectangle<float>, 4> placedStaticTags {};
+    int placedStaticTagCount = 0;
 };
 
 //==============================================================================
@@ -544,6 +558,9 @@ private:
     void updateMotionMirrorUI (int mirrorIdx);
     void setRightPanelTab (int tabIdx);
     void updateModeVisuals (int modeIdx);
+    void setViewMode (LiveViewMode nextMode);
+    void updateViewModeButtonsUI();
+    void updateRackStageStatusUI();
     void endLinkedShotgunGesture();
     void setupKnob (juce::Slider& slider, juce::Label& label, const juce::String& text,
                     LiveKnobStyle style = LiveKnobStyle::BrushedSteel, int dragSensitivityPx = 350);
@@ -559,6 +576,8 @@ private:
 
     std::atomic<float>* pMode = nullptr;
     std::atomic<float>* pSource = nullptr;
+    std::atomic<float>* pRoom = nullptr;
+    std::atomic<float>* pRoomOn = nullptr;
     std::array<std::atomic<float>*, 4> pEqSlotOn {};
     std::array<std::atomic<float>*, 4> pEqSlotType {};
     std::atomic<float>* pChamberOn = nullptr;
@@ -569,8 +588,13 @@ private:
     std::atomic<float>* pMotionSync = nullptr;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
-    bool stageExpanded = false;
+    LiveViewMode viewMode = LiveViewMode::Studio;
     float lastSavedUiScale = 1.0f;
+    float pendingUiScale = 1.0f;
+    bool  uiScaleDirty = false;
+    bool  isSwitchingViewMode = false;
+    bool  lastRoomOnUi = true;
+    int   lastRoomIdxUi = -1;
     int rightPanelTab = 0; // 0: ECHO CHAMBERS, 1: 360° MOTION
     int activeEqSlot = 0;  // 0: MAIN, 1: MIC 2 (FOH), 2: MIC 3 (SHOT L), 3: MIC 4 (SHOT R)
     bool isSwitchingEqSlot = false;
@@ -622,7 +646,10 @@ private:
     juce::TextButton centerSelBtn    { "CENTER MIC" };
     juce::ToggleButton hqModeBtn     { "MIXING 2x HQ" };
     juce::TextButton tipsBtn         { "i TIPS" };
-    juce::TextButton expandStageBtn  { "EXPAND STAGE" };
+    juce::TextButton   viewRackBtn   { "RACK" };
+    juce::TextButton   viewStudioBtn { "STUDIO" };
+    juce::TextButton   viewStageBtn  { "STAGE" };
+    juce::ToggleButton rackStageBtn  { "STAGE ON: VENUE" };
 
     juce::TextButton solo1Btn { "S" }, solo2Btn { "S" }, solo3Btn { "S" }, solo4Btn { "S" };
     juce::TextButton mic1SelBtn, mic2SelBtn, mic3SelBtn, mic4SelBtn;
