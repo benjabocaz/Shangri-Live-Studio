@@ -202,27 +202,27 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
         "eqTubeModel", "Console Preamp", juce::StringArray {
             "El British 73 (Class-A)", "El Gringo NY (Tube)", "El Gringo 55 (Punch)", "El Pulcro (Clean)"
         }, 0));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("consoleDrive", "Console Drive", 0.0f, 1.0f, 0.20f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("consoleDrive", "Console Drive", 0.0f, 1.0f, 0.00f));
 
-    // 4 Atriles: 1:STAGE CLOSE, 2:FOH PAIR, 3:SHOTGUN L, 4:SHOTGUN R
+    // 4 Atriles: Default Blank Canvas (1:STAGE CLOSE 1.00 + 3/4:SHOTGUN sutiles 0.18, 2:FOH en 0.00)
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic1X", "Stage Close X", -1.0f, 1.0f,  0.00f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic1Y", "Stage Close Y",  0.0f, 1.0f,  0.16f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic1Gain", "Stage Close Level", 0.0f, 1.5f, 1.00f));
 
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2X", "FOH Pair X",  -1.0f, 1.0f, -0.28f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2Y", "FOH Pair Y",   0.0f, 1.0f,  0.52f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2Gain", "FOH Pair Level", 0.0f, 1.5f, 0.30f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic2Gain", "FOH Pair Level", 0.0f, 1.5f, 0.00f));
 
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3X", "Shotgun L X", -1.0f, 1.0f, -0.58f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3Y", "Shotgun L Y",  0.0f, 1.0f,  0.80f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3Gain", "Shotgun L Level", 0.0f, 1.5f, 0.00f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic3Gain", "Shotgun L Level", 0.0f, 1.5f, 0.18f));
 
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4X", "Shotgun R X", -1.0f, 1.0f,  0.58f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Y", "Shotgun R Y",  0.0f, 1.0f,  0.80f));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Gain", "Shotgun R Level", 0.0f, 1.5f, 0.00f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("mic4Gain", "Shotgun R Level", 0.0f, 1.5f, 0.18f));
 
     // Camaras / IR
-    p.push_back (std::make_unique<juce::AudioParameterBool> ("chamberOn", "Chamber Power", true));
+    p.push_back (std::make_unique<juce::AudioParameterBool> ("chamberOn", "Chamber Power", false));
     p.push_back (std::make_unique<juce::AudioParameterChoice> (
         "chamberType", "Chamber", juce::StringArray {
             "Chamber 1 (Bright)", "Chamber 3 (Classic)", "Chamber 5 (Deep)", "Chamber 8 (Dense)", "Custom WAV IR"
@@ -277,7 +277,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout ShangriLiveStudioProcessor::
         "compType", "Comp Model", juce::StringArray {
             "El Rayo 76 (FET)", "Pasadena 2A (Opto)", "Mastering Tube"
         }, 0));
-    p.push_back (std::make_unique<juce::AudioParameterFloat> ("compThresh", "Threshold (dB)", -40.0f, 0.0f, -16.0f));
+    p.push_back (std::make_unique<juce::AudioParameterFloat> ("compThresh", "Threshold (dB)", -40.0f, 0.0f, 0.0f));
     p.push_back (std::make_unique<juce::AudioParameterFloat> ("compMix", "Comp Mix", 0.0f, 1.0f, 1.0f));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("compScLink", "SC Stereo Link", true));
     p.push_back (std::make_unique<juce::AudioParameterBool> ("compScFilter", "SC HPF Filter", false));
